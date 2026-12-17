@@ -25,6 +25,9 @@ const PLAYER_REWARDS = {
 const LEVEL1_START_BPM = 90;
 const LEVEL1_END_BPM = 135;
 const LEVEL1_STAGE_DURATION = 15;
+const LEVEL2_START_BPM = 120;
+const LEVEL2_END_BPM = 165;
+const LEVEL2_STAGE_DURATION = 12;
 const attackPatternTemplates = [
   { steps: [1], type: "QUICK", damage: 6 },
   { steps: [2], type: "CHARGED", damage: 8 },
@@ -93,6 +96,25 @@ let gameState = GAME_STATES.READY;
 let uiButtons = [];
 let pointerPosition = { x: -1, y: -1 };
 let showHitboxes = false;
+let currentLevel = 1;
+let levelProgress = {
+  level1Complete: false,
+  level2Unlocked: false,
+  level2Complete: false,
+};
+
+try {
+  const savedProgress = JSON.parse(localStorage.getItem("rhythm-duel-progress") || "{}");
+  levelProgress.level1Complete = Boolean(savedProgress.level1Complete);
+  levelProgress.level2Complete = Boolean(savedProgress.level2Complete);
+  levelProgress.level2Unlocked = levelProgress.level1Complete;
+} catch (error) {
+  levelProgress = {
+    level1Complete: false,
+    level2Unlocked: false,
+    level2Complete: false,
+  };
+}
 const tutorialState = {
   step: 0,
   elapsed: 0,
@@ -572,7 +594,15 @@ function getAttackPattern(barIndex) {
       [0, 1, 2, 3, 4],
       [1, 2, 3, 4, 4],
     ];
-    const pool = pools[challengeLevel - 1];
+    const level2Pools = [
+      [1, 2, 3],
+      [1, 2, 3, 4],
+      [2, 3, 4, 4],
+      [3, 4, 4, 4],
+    ];
+    const pool = currentLevel === 2
+      ? level2Pools[challengeLevel - 1]
+      : pools[challengeLevel - 1];
     const index = pool[(barIndex + Math.floor(barIndex / 2)) % pool.length];
     matchState.attackPatterns.set(barIndex, attackPatternTemplates[index]);
   }
@@ -584,6 +614,14 @@ function getPlayerPerformanceRate() {
     return 0.5;
   }
   return matchState.performance.successful / matchState.performance.attempts;
+}
+
+function saveLevelProgress() {
+  try {
+    localStorage.setItem("rhythm-duel-progress", JSON.stringify(levelProgress));
+  } catch (error) {
+    // Progress still works for the current session if storage is unavailable.
+  }
 }
 
 function finalizeLevel() {
@@ -635,17 +673,30 @@ function finalizeLevel() {
     playerHealth: Math.round(matchState.player.health),
     opponentHealth: Math.round(matchState.opponent.health),
   };
+  if (victory && currentLevel === 1) {
+    levelProgress.level1Complete = true;
+    levelProgress.level2Unlocked = true;
+  } else if (victory && currentLevel === 2) {
+    levelProgress.level2Complete = true;
+  }
+  if (victory) {
+    saveLevelProgress();
+  }
   gameState = victory ? GAME_STATES.LEVEL_COMPLETE : GAME_STATES.GAME_OVER;
 }
 
-function getLevel1Progress() {
+function getLevelProgress() {
   const progress = Math.max(0, Math.min(1, matchState.elapsed / roundDuration));
+  const isLevel2 = currentLevel === 2;
+  const startBpm = isLevel2 ? LEVEL2_START_BPM : LEVEL1_START_BPM;
+  const endBpm = isLevel2 ? LEVEL2_END_BPM : LEVEL1_END_BPM;
+  const stageDuration = isLevel2 ? LEVEL2_STAGE_DURATION : LEVEL1_STAGE_DURATION;
   const bpm = Math.round(
-    LEVEL1_START_BPM + (LEVEL1_END_BPM - LEVEL1_START_BPM) * progress,
+    startBpm + (endBpm - startBpm) * progress,
   );
   const stage = Math.min(
     4,
-    Math.floor(matchState.elapsed / LEVEL1_STAGE_DURATION) + 1,
+    Math.floor(matchState.elapsed / stageDuration) + 1,
   );
   return { progress, bpm, stage };
 }
@@ -656,7 +707,7 @@ function resetMatch() {
   matchState.opponent.health = MAX_HEALTH;
   matchState.opponent.score = 0;
   matchState.elapsed = 0;
-  matchState.bpm = LEVEL1_START_BPM;
+  matchState.bpm = currentLevel === 2 ? LEVEL2_START_BPM : LEVEL1_START_BPM;
   matchState.beatPosition = 0;
   matchState.levelStage = 1;
   matchState.performance.attempts = 0;
@@ -730,8 +781,22 @@ function registerTutorialHit(lane, label) {
 }
 
 function startGame() {
+  currentLevel = 1;
   resetMatch();
   gameState = GAME_STATES.PLAYING;
+}
+
+function startLevel(level) {
+  if (level === 2 && !levelProgress.level2Unlocked) {
+    return;
+  }
+  currentLevel = level;
+  resetMatch();
+  gameState = GAME_STATES.PLAYING;
+}
+
+function startCurrentLevel() {
+  startLevel(currentLevel);
 }
 
 function returnToMenu() {
@@ -761,7 +826,7 @@ function advanceGame(deltaSeconds) {
 
   const previousBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
   matchState.elapsed += deltaSeconds;
-  const progress = getLevel1Progress();
+  const progress = getLevelProgress();
   matchState.bpm = progress.bpm;
   matchState.levelStage = progress.stage;
   const currentBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
@@ -1504,7 +1569,7 @@ function drawGameBanner(beatInfo) {
   context.font = "700 10px system-ui, sans-serif";
   context.letterSpacing = "3px";
   context.fillText(
-    `LEVEL 1  ·  STAGE ${matchState.levelStage}/4  ·  ${minutes}:${seconds}  ·  ${beatInfo.bpm} BPM`,
+    `LEVEL ${currentLevel}  ·  STAGE ${matchState.levelStage}/4  ·  ${minutes}:${seconds}  ·  ${beatInfo.bpm} BPM`,
     centerX,
     titleY - 38,
   );
@@ -1565,7 +1630,7 @@ function drawLevelCompleteOverlay() {
   context.fillStyle = colors.cyan;
   context.font = "700 9px system-ui, sans-serif";
   context.letterSpacing = "3px";
-  context.fillText("LEVEL 1  ·  STAGE 4 COMPLETE", centerX, panelY + 32);
+  context.fillText(`LEVEL ${currentLevel}  ·  STAGE 4 COMPLETE`, centerX, panelY + 32);
   context.letterSpacing = "0px";
   context.fillStyle = colors.white;
   context.font = `900 ${compact ? 24 : 30}px system-ui, sans-serif`;
@@ -1604,16 +1669,18 @@ function drawLevelCompleteOverlay() {
     panelY + panelHeight - 48,
     compact ? 150 : 190,
     38,
-    startGame,
+    startCurrentLevel,
     false,
   );
   drawButton(
-    "MAIN MENU",
+    currentLevel === 1 && levelProgress.level2Unlocked ? "PLAY LEVEL 2" : "MAIN MENU",
     centerX + (compact ? 80 : 105),
     panelY + panelHeight - 48,
     compact ? 150 : 190,
     38,
-    returnToMenu,
+    currentLevel === 1 && levelProgress.level2Unlocked
+      ? () => startLevel(2)
+      : returnToMenu,
     true,
   );
   context.restore();
@@ -1683,7 +1750,7 @@ function drawGameOverlay() {
 
 function drawGameFooter() {
   const hints = {
-    [GAME_STATES.READY]: "ENTER TO START",
+    [GAME_STATES.READY]: "SELECT A LEVEL  ·  ENTER STARTS LEVEL 1",
     [GAME_STATES.TUTORIAL]: "FOLLOW THE TARGETS  ·  ESC TO EXIT",
     [GAME_STATES.PLAYING]: "A S W D / ARROWS  ·  SPACE  ·  P PAUSE",
     [GAME_STATES.PAUSED]: "P / ESC TO RESUME",
@@ -1908,6 +1975,56 @@ function drawTutorialPanel(beatInfo) {
   context.restore();
 }
 
+function drawLevelSelection() {
+  const compact = width < 520;
+  const centerY = height * (height < 600 ? 0.43 : 0.42);
+  const cardWidth = compact ? 142 : 180;
+  const gap = compact ? 12 : 18;
+  const leftX = width / 2 - cardWidth - gap / 2;
+  const rightX = width / 2 + cardWidth + gap / 2;
+
+  drawButton(
+    "LEVEL 1  ·  READY",
+    leftX,
+    centerY,
+    cardWidth,
+    48,
+    () => startLevel(1),
+    false,
+  );
+
+  const level2Label = levelProgress.level2Unlocked
+    ? levelProgress.level2Complete
+      ? "LEVEL 2  ·  COMPLETE"
+      : "LEVEL 2  ·  UNLOCKED"
+    : "LEVEL 2  ·  LOCKED";
+  drawButton(
+    level2Label,
+    rightX,
+    centerY,
+    cardWidth,
+    48,
+    () => startLevel(2),
+    levelProgress.level2Unlocked,
+  );
+
+  context.save();
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = levelProgress.level2Unlocked ? colors.cyan : colors.muted;
+  context.font = "700 8px system-ui, sans-serif";
+  context.letterSpacing = "1px";
+  context.fillText(
+    levelProgress.level2Unlocked
+      ? "PROGRESSION: LEVEL 1 COMPLETE  ·  LEVEL 2 UNLOCKED"
+      : "PROGRESSION: COMPLETE LEVEL 1 TO UNLOCK LEVEL 2",
+    width / 2,
+    centerY + 36,
+  );
+  context.letterSpacing = "0px";
+  context.restore();
+}
+
 function drawArena(time, delta) {
   uiButtons = [];
   const beatInfo = getBeatInfo(time);
@@ -2001,16 +2118,7 @@ function drawArena(time, delta) {
   drawGameFooter();
 
   if (gameState === GAME_STATES.READY) {
-    drawTempoSelector(beatInfo);
-    drawButton(
-      "START GAME",
-      width / 2,
-      height * 0.45,
-      Math.min(210, width * 0.62),
-      44,
-      startGame,
-      false,
-    );
+    drawLevelSelection();
     drawButton(
       "LEVEL 1 TUTORIAL",
       width / 2,
@@ -2092,7 +2200,7 @@ function handleKeyDown(event) {
     (gameState === GAME_STATES.GAME_OVER || gameState === GAME_STATES.LEVEL_COMPLETE)
     && (key === "enter" || key === "r")
   ) {
-    startGame();
+    startCurrentLevel();
   } else if (
     (gameState === GAME_STATES.GAME_OVER || gameState === GAME_STATES.LEVEL_COMPLETE)
     && key === "m"
