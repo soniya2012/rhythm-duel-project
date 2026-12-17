@@ -35,6 +35,14 @@ const attackPatternTemplates = [
   { steps: [2, 3], type: "DOUBLE", damage: 4 },
   { steps: [1, 2, 3], type: "RUSH", damage: 3 },
 ];
+const level2AttackPatterns = [
+  { steps: [1, 3], lanes: [0, 0, 2, 2], type: "SWEEP", hazard: "sweep", damage: 5 },
+  { steps: [2], lanes: [1, 3, 1, 3], type: "PULSE", hazard: "pulse", damage: 8 },
+  { steps: [0, 2], lanes: [0, 2, 3, 1], type: "CROSS", hazard: "cross", damage: 5 },
+  { steps: [1, 2, 3], lanes: [2, 0, 3, 1], type: "RUSH", hazard: "sweep", damage: 3 },
+  { steps: [0, 1, 3], lanes: [3, 1, 0, 2], type: "SYNC", hazard: "pulse", damage: 4 },
+  { steps: [0, 1, 2, 3], lanes: [0, 2, 1, 3], type: "CROSS RUSH", hazard: "cross", damage: 3 },
+];
 const rhythmKeyMap = new Map([
   ["a", { lane: 0, label: "A / LEFT" }],
   ["arrowleft", { lane: 0, label: "A / LEFT" }],
@@ -595,16 +603,19 @@ function getAttackPattern(barIndex) {
       [1, 2, 3, 4, 4],
     ];
     const level2Pools = [
-      [1, 2, 3],
+      [0, 1, 2],
+      [0, 1, 2, 3],
       [1, 2, 3, 4],
-      [2, 3, 4, 4],
-      [3, 4, 4, 4],
+      [2, 3, 4, 5, 5],
     ];
     const pool = currentLevel === 2
       ? level2Pools[challengeLevel - 1]
       : pools[challengeLevel - 1];
     const index = pool[(barIndex + Math.floor(barIndex / 2)) % pool.length];
-    matchState.attackPatterns.set(barIndex, attackPatternTemplates[index]);
+    matchState.attackPatterns.set(
+      barIndex,
+      currentLevel === 2 ? level2AttackPatterns[index] : attackPatternTemplates[index],
+    );
   }
   return matchState.attackPatterns.get(barIndex);
 }
@@ -843,6 +854,8 @@ function advanceGame(deltaSeconds) {
         beatIndex,
         time: attackTime,
         type: pattern.type,
+        hazard: pattern.hazard || null,
+        lane: currentLevel === 2 ? pattern.lanes[beatInBar] : null,
         damage: pattern.damage,
         defended: Boolean(defense),
         defenseGrade: defense ? defense.grade : null,
@@ -884,7 +897,13 @@ function findNearestOpponentBeat(inputTime) {
     const time = beatIndex * 60 / matchState.bpm;
     const offset = inputTime - time;
     if (!nearest || Math.abs(offset) < Math.abs(nearest.offset)) {
-      nearest = { beatIndex, time, offset };
+      nearest = {
+        beatIndex,
+        time,
+        offset,
+        requiredLane: currentLevel === 2 ? pattern.lanes[beatInBar] : null,
+        hazard: pattern.hazard || null,
+      };
     }
   }
 
@@ -902,7 +921,11 @@ function registerPlayerHit(lane, label) {
   const nearestBeat = findNearestOpponentBeat(matchState.elapsed);
   const timingOffset = nearestBeat ? Math.abs(nearestBeat.offset) : Infinity;
   const windows = getTimingWindows();
-  const grade = timingOffset <= windows.perfect
+  const laneMatches = currentLevel !== 2
+    || (nearestBeat && lane === nearestBeat.requiredLane);
+  const grade = !laneMatches
+    ? "MISS"
+    : timingOffset <= windows.perfect
     ? "PERFECT"
     : timingOffset <= windows.good
       ? "GOOD"
@@ -951,6 +974,7 @@ function registerPlayerHit(lane, label) {
     label,
     grade,
     successful,
+    requiredLane: nearestBeat?.requiredLane ?? null,
     offsetMs: nearestBeat ? Math.round(nearestBeat.offset * 1000) : null,
     time: matchState.elapsed,
   };
@@ -994,6 +1018,8 @@ function getNextAttackCue() {
     if (pattern.steps.includes(beatInBar)) {
       return {
         type: pattern.type,
+        hazard: pattern.hazard || null,
+        lane: currentLevel === 2 ? pattern.lanes[beatInBar] : null,
         beatsUntil: beatIndex - beatPosition,
       };
     }
@@ -1142,17 +1168,22 @@ function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   const urgency = Math.max(0, 1 - (cue.beatsUntil - 1) / 3);
   const pulse = 0.65 + urgency * 0.2 + beatPulse * 0.15;
   const beatsUntil = Math.ceil(cue.beatsUntil);
-  const label = `${cue.type}  ·  ${beatsUntil} ${beatsUntil === 1 ? "BEAT" : "BEATS"}`;
+  const laneNames = ["A / LEFT", "S / DOWN", "W / UP", "D / RIGHT"];
+  const laneWarning = currentLevel === 2 && Number.isInteger(cue.lane)
+    ? `  ·  ${laneNames[cue.lane]}`
+    : "";
+  const label = `${cue.type}${laneWarning}  ·  ${beatsUntil}`;
+  const cueWidth = currentLevel === 2 ? 152 : 108;
 
   context.save();
   context.globalAlpha = pulse;
-  context.shadowColor = colors.pink;
+  context.shadowColor = cue.hazard ? "#ffb36b" : colors.pink;
   context.shadowBlur = 8 + urgency * 12;
   context.fillStyle = "rgba(45, 12, 42, 0.9)";
-  context.strokeStyle = colors.pink;
+  context.strokeStyle = cue.hazard ? "#ffb36b" : colors.pink;
   context.lineWidth = 1;
   context.beginPath();
-  context.roundRect(x - 54, cueY - 9, 108, 18, 5);
+  context.roundRect(x - cueWidth / 2, cueY - 9, cueWidth, 18, 5);
   context.fill();
   context.stroke();
   context.shadowBlur = 0;
@@ -1162,6 +1193,63 @@ function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   context.font = "700 7px system-ui, sans-serif";
   context.letterSpacing = "0.5px";
   context.fillText(label, x, cueY);
+  context.restore();
+}
+
+function drawLevel2Hazards(cue, time) {
+  if (gameState !== GAME_STATES.PLAYING || currentLevel !== 2 || !cue?.hazard) {
+    return;
+  }
+
+  const centerX = width / 2;
+  const centerY = height * 0.565;
+  const warning = Math.max(0, Math.min(1, 1 - (cue.beatsUntil - 1) / 3));
+  const alpha = 0.18 + warning * 0.4;
+  const pulse = 0.75 + (Math.sin(time * 0.012) + 1) * 0.12;
+  const hazardColor = "#ffb36b";
+
+  context.save();
+  context.globalAlpha = alpha * pulse;
+  context.strokeStyle = hazardColor;
+  context.fillStyle = "rgba(255, 179, 107, 0.12)";
+  context.shadowColor = hazardColor;
+  context.shadowBlur = 14 + warning * 12;
+  context.lineWidth = 3 + warning * 2;
+
+  if (cue.hazard === "sweep") {
+    const progress = (time * 0.0007 + (3 - Math.min(3, cue.beatsUntil)) / 3) % 1;
+    const beamX = width * (0.25 + progress * 0.5);
+    context.beginPath();
+    context.moveTo(beamX - 18, centerY + 28);
+    context.lineTo(beamX + 18, centerY - 28);
+    context.stroke();
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(beamX - 34, centerY + 32);
+    context.lineTo(beamX + 34, centerY - 32);
+    context.stroke();
+  } else if (cue.hazard === "pulse") {
+    const radius = 18 + (1 - (cue.beatsUntil % 1)) * 52;
+    context.beginPath();
+    context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, radius * 0.62, 0, Math.PI * 2);
+    context.stroke();
+  } else {
+    const extent = 28 + warning * 26;
+    context.beginPath();
+    context.moveTo(centerX - extent, centerY - extent);
+    context.lineTo(centerX + extent, centerY + extent);
+    context.moveTo(centerX + extent, centerY - extent);
+    context.lineTo(centerX - extent, centerY + extent);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, 8 + warning * 12, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+  }
+
   context.restore();
 }
 
@@ -1178,7 +1266,7 @@ function drawOpponentStrike() {
     const position = attack.position;
     const strikeColor = attack.defended
       ? colors.cyan
-      : attack.type === "CHARGED"
+      : attack.hazard
         ? "#ffb36b"
         : colors.pink;
     context.save();
@@ -1359,10 +1447,12 @@ function drawRhythmLanes() {
   const centerY = height * 0.84;
   const lastInput = matchState.lastInput;
   const inputAge = lastInput ? matchState.elapsed - lastInput.time : Infinity;
+  const attackCue = currentLevel === 2 ? getNextAttackCue() : null;
 
   laneLabels.forEach((label, lane) => {
     const x = startX + lane * (tileWidth + gap);
     const active = lastInput?.lane === lane && inputAge < 0.45;
+    const target = attackCue?.lane === lane;
     const fade = active ? Math.max(0, 1 - inputAge / 0.45) : 0;
     const laneText = active
       ? lastInput.successful
@@ -1370,23 +1460,27 @@ function drawRhythmLanes() {
         : lastInput.grade === "MISS"
           ? "MISS"
           : "USED"
+      : target
+        ? `HIT ${label.split(" / ")[0]}`
       : label;
 
     context.save();
-    context.shadowColor = laneColors[lane];
-    context.shadowBlur = fade * 18;
+    context.shadowColor = target ? "#ffb36b" : laneColors[lane];
+    context.shadowBlur = Math.max(fade * 18, target ? 10 : 0);
     context.fillStyle = active
       ? `rgba(20, 52, 75, ${0.72 + fade * 0.2})`
+      : target
+        ? "rgba(80, 43, 20, 0.9)"
       : "rgba(10, 15, 32, 0.78)";
-    context.strokeStyle = active ? laneColors[lane] : "rgba(148, 165, 197, 0.3)";
-    context.lineWidth = active ? 1.5 : 1;
+    context.strokeStyle = active ? laneColors[lane] : target ? "#ffb36b" : "rgba(148, 165, 197, 0.3)";
+    context.lineWidth = active || target ? 1.5 : 1;
     context.beginPath();
     context.roundRect(x, centerY - tileHeight / 2, tileWidth, tileHeight, 5);
     context.fill();
     context.stroke();
     context.textAlign = "center";
     context.textBaseline = "middle";
-    context.fillStyle = active ? colors.white : colors.muted;
+    context.fillStyle = active || target ? colors.white : colors.muted;
     context.font = "700 7px system-ui, sans-serif";
     context.fillText(laneText, x + tileWidth / 2, centerY);
     context.restore();
@@ -1405,7 +1499,14 @@ function drawRhythmLanes() {
       const offset = lastInput.offsetMs === null
         ? ""
         : `${lastInput.offsetMs > 0 ? "+" : ""}${lastInput.offsetMs}ms`;
-      context.fillText(`${lastInput.grade} ${offset}`, x + tileWidth / 2, centerY - 21);
+      const requiredKey = Number.isInteger(lastInput.requiredLane)
+        ? `  ·  USE ${laneLabels[lastInput.requiredLane].split(" / ")[0]}`
+        : "";
+      context.fillText(
+        `${lastInput.grade} ${offset}${requiredKey}`,
+        x + tileWidth / 2,
+        centerY - 21,
+      );
       context.restore();
     }
   });
@@ -2062,6 +2163,7 @@ function drawArena(time, delta) {
       beatInfo.pulse,
     );
   });
+  drawLevel2Hazards(attackCue, time);
 
   const fighterSize = Math.max(84, Math.min(width * 0.19, height * 0.19, 124));
   const fighterFootY = platformY - platformRadius * 0.2;
