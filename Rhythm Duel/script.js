@@ -11,6 +11,7 @@ const GAME_STATES = {
   PAUSED: "paused",
   GAME_OVER: "game over",
   TUTORIAL: "tutorial",
+  LEVEL_COMPLETE: "level complete",
 };
 
 const MIN_BPM = 60;
@@ -70,6 +71,7 @@ const matchState = {
   lastPlayerStrike: null,
   lastDefense: null,
   lastCollision: null,
+  levelResult: null,
 };
 
 let selectedBpm = 120;
@@ -584,6 +586,58 @@ function getPlayerPerformanceRate() {
   return matchState.performance.successful / matchState.performance.attempts;
 }
 
+function finalizeLevel() {
+  if (
+    gameState !== GAME_STATES.PLAYING
+    && gameState !== GAME_STATES.LEVEL_COMPLETE
+  ) {
+    return;
+  }
+
+  const performanceRate = getPlayerPerformanceRate();
+  const victory = matchState.player.health > 0 && (
+    matchState.opponent.health <= 0
+    || (
+        matchState.elapsed >= roundDuration
+        && (
+          matchState.player.health > matchState.opponent.health
+          || (
+            matchState.player.health === matchState.opponent.health
+            && matchState.player.score >= matchState.opponent.score
+          )
+        )
+      )
+  );
+
+  if (!victory && matchState.player.health > 0 && matchState.elapsed < roundDuration) {
+    return;
+  }
+
+  let rating = "C";
+  if (victory) {
+    if (performanceRate >= 0.85 && matchState.player.health >= 70) {
+      rating = "S";
+    } else if (performanceRate >= 0.65 && matchState.player.health >= 45) {
+      rating = "A";
+    } else if (performanceRate >= 0.45) {
+      rating = "B";
+    }
+  }
+
+  matchState.levelResult = {
+    victory,
+    rating,
+    score: matchState.player.score,
+    accuracy: Math.round(performanceRate * 100),
+    perfect: matchState.performance.perfect,
+    successful: matchState.performance.successful,
+    attempts: matchState.performance.attempts,
+    playerHealth: Math.round(matchState.player.health),
+    opponentHealth: Math.round(matchState.opponent.health),
+  };
+  gameState = victory ? GAME_STATES.LEVEL_COMPLETE : GAME_STATES.GAME_OVER;
+}
+
 function getLevel1Progress() {
   const progress = Math.max(0, Math.min(1, matchState.elapsed / roundDuration));
   const bpm = Math.round(
@@ -608,6 +662,7 @@ function resetMatch() {
   matchState.performance.attempts = 0;
   matchState.performance.successful = 0;
   matchState.performance.perfect = 0;
+  matchState.levelResult = null;
   matchState.attackPatterns.clear();
   matchState.pendingAttacks = [];
   matchState.playerProjectiles = [];
@@ -743,7 +798,7 @@ function advanceGame(deltaSeconds) {
     || matchState.opponent.health <= 0
     || matchState.elapsed >= roundDuration
   ) {
-    gameState = GAME_STATES.GAME_OVER;
+    finalizeLevel();
   }
 }
 
@@ -1007,7 +1062,7 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
     || matchState.opponent.health <= 0
     || matchState.elapsed >= roundDuration
   ) {
-    gameState = GAME_STATES.GAME_OVER;
+    finalizeLevel();
   }
 }
 
@@ -1477,6 +1532,93 @@ function drawGameBanner(beatInfo) {
   drawBeatIndicator(centerX, titleY + 59, beatInfo, width < 520);
 }
 
+function drawLevelCompleteOverlay() {
+  const result = matchState.levelResult;
+  if (!result) {
+    return;
+  }
+
+  context.fillStyle = "rgba(5, 7, 18, 0.78)";
+  context.fillRect(0, 0, width, height);
+
+  const compact = width < 520;
+  const panelWidth = Math.min(compact ? 390 : 520, width * 0.88);
+  const panelHeight = compact ? 330 : 310;
+  const panelX = (width - panelWidth) / 2;
+  const panelY = (height - panelHeight) / 2;
+  const centerX = width / 2;
+
+  context.save();
+  context.shadowColor = colors.cyan;
+  context.shadowBlur = 30;
+  context.fillStyle = "rgba(12, 16, 36, 0.98)";
+  context.strokeStyle = "rgba(86, 246, 255, 0.72)";
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.roundRect(panelX, panelY, panelWidth, panelHeight, 14);
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+
+  context.fillStyle = colors.cyan;
+  context.font = "700 9px system-ui, sans-serif";
+  context.letterSpacing = "3px";
+  context.fillText("LEVEL 1  ·  STAGE 4 COMPLETE", centerX, panelY + 32);
+  context.letterSpacing = "0px";
+  context.fillStyle = colors.white;
+  context.font = `900 ${compact ? 24 : 30}px system-ui, sans-serif`;
+  context.fillText("VICTORY!", centerX, panelY + 72);
+
+  context.fillStyle = colors.cyan;
+  context.shadowColor = colors.cyan;
+  context.shadowBlur = 18;
+  context.font = "900 54px ui-monospace, SFMono-Regular, Consolas, monospace";
+  context.fillText(result.rating, centerX, panelY + 128);
+  context.shadowBlur = 0;
+  context.fillStyle = colors.muted;
+  context.font = "700 8px system-ui, sans-serif";
+  context.fillText("PERFORMANCE RATING", centerX, panelY + 160);
+
+  const summaryY = panelY + 195;
+  const summary = [
+    ["FINAL SCORE", String(result.score).padStart(5, "0")],
+    ["ACCURACY", `${result.accuracy}%`],
+    ["PERFECT HITS", String(result.perfect)],
+  ];
+  const columnWidth = panelWidth / 3;
+  summary.forEach(([label, value], index) => {
+    const x = panelX + columnWidth * (index + 0.5);
+    context.fillStyle = colors.white;
+    context.font = "800 13px ui-monospace, SFMono-Regular, Consolas, monospace";
+    context.fillText(value, x, summaryY);
+    context.fillStyle = colors.muted;
+    context.font = "700 7px system-ui, sans-serif";
+    context.fillText(label, x, summaryY + 20);
+  });
+
+  drawButton(
+    "PLAY AGAIN",
+    centerX - (compact ? 80 : 105),
+    panelY + panelHeight - 48,
+    compact ? 150 : 190,
+    38,
+    startGame,
+    false,
+  );
+  drawButton(
+    "MAIN MENU",
+    centerX + (compact ? 80 : 105),
+    panelY + panelHeight - 48,
+    compact ? 150 : 190,
+    38,
+    returnToMenu,
+    true,
+  );
+  context.restore();
+}
+
 function drawGameOverlay() {
   context.fillStyle = "rgba(5, 7, 18, 0.74)";
   context.fillRect(0, 0, width, height);
@@ -1546,6 +1688,7 @@ function drawGameFooter() {
     [GAME_STATES.PLAYING]: "A S W D / ARROWS  ·  SPACE  ·  P PAUSE",
     [GAME_STATES.PAUSED]: "P / ESC TO RESUME",
     [GAME_STATES.GAME_OVER]: "ENTER TO PLAY AGAIN  ·  M FOR MENU",
+    [GAME_STATES.LEVEL_COMPLETE]: "ENTER TO REPLAY LEVEL  ·  M FOR MENU",
   };
   context.textAlign = "center";
   context.textBaseline = "middle";
@@ -1879,6 +2022,8 @@ function drawArena(time, delta) {
     );
   } else if (gameState === GAME_STATES.PAUSED || gameState === GAME_STATES.GAME_OVER) {
     drawGameOverlay();
+  } else if (gameState === GAME_STATES.LEVEL_COMPLETE) {
+    drawLevelCompleteOverlay();
   }
 }
 
@@ -1944,11 +2089,14 @@ function handleKeyDown(event) {
   ) {
     gameState = GAME_STATES.PLAYING;
   } else if (
-    gameState === GAME_STATES.GAME_OVER
+    (gameState === GAME_STATES.GAME_OVER || gameState === GAME_STATES.LEVEL_COMPLETE)
     && (key === "enter" || key === "r")
   ) {
     startGame();
-  } else if (gameState === GAME_STATES.GAME_OVER && key === "m") {
+  } else if (
+    (gameState === GAME_STATES.GAME_OVER || gameState === GAME_STATES.LEVEL_COMPLETE)
+    && key === "m"
+  ) {
     returnToMenu();
   }
 }
