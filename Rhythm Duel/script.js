@@ -586,18 +586,35 @@ function drawHud(time, beatPulse) {
   context.shadowBlur = 0;
 }
 
+function getLevel2DifficultyShift() {
+  if (matchState.performance.attempts < 6) {
+    return 0;
+  }
+  const performanceRate = getPlayerPerformanceRate();
+  return performanceRate >= 0.75 ? 1 : performanceRate < 0.45 ? -1 : 0;
+}
+
+function getLevel2HazardLeadBeats() {
+  const performanceShift = getLevel2DifficultyShift();
+  return Math.max(
+    1.55,
+    2.8 - (matchState.levelStage - 1) * 0.22 - performanceShift * 0.3,
+  );
+}
+
 function getAttackPattern(barIndex) {
   if (!matchState.attackPatterns.has(barIndex)) {
     const stage = Math.max(1, matchState.levelStage);
     const performanceRate = getPlayerPerformanceRate();
-    let challengeShift = 0;
-    if (matchState.performance.attempts >= 6) {
-      if (performanceRate >= 0.75) {
-        challengeShift = 1;
-      } else if (performanceRate < 0.45) {
-        challengeShift = -1;
-      }
-    }
+    const challengeShift = currentLevel === 2
+      ? getLevel2DifficultyShift()
+      : matchState.performance.attempts >= 6
+        ? performanceRate >= 0.75
+          ? 1
+          : performanceRate < 0.45
+            ? -1
+            : 0
+        : 0;
     const challengeLevel = Math.max(1, Math.min(4, stage + challengeShift));
     const pools = [
       [0, 2],
@@ -623,11 +640,11 @@ function getAttackPattern(barIndex) {
   return matchState.attackPatterns.get(barIndex);
 }
 
-function buildLevel2BeatTimeline() {
-  const beatTimes = [0];
-  const barBpms = [];
-  let barStart = 0;
-  let barIndex = 0;
+function buildLevel2BeatTimeline(startBarIndex) {
+  const beatTimes = matchState.beatTimes.slice(0, startBarIndex * 8 + 1);
+  const barBpms = matchState.barBpms.slice(0, startBarIndex);
+  let barStart = startBarIndex === 0 ? 0 : beatTimes[startBarIndex * 8];
+  let barIndex = startBarIndex;
 
   while (barStart <= roundDuration + 4) {
     const progress = Math.min(1, barStart / roundDuration);
@@ -635,7 +652,14 @@ function buildLevel2BeatTimeline() {
       + (LEVEL2_END_BPM - LEVEL2_START_BPM) * progress;
     const bpm = Math.max(
       LEVEL2_START_BPM,
-      Math.min(MAX_BPM, Math.round(rampBpm + LEVEL2_TEMPO_SWING[barIndex % 4])),
+      Math.min(
+        MAX_BPM,
+        Math.round(
+          rampBpm
+          + LEVEL2_TEMPO_SWING[barIndex % 4]
+          + getLevel2DifficultyShift() * 5,
+        ),
+      ),
     );
     const subdivisionLength = 30 / bpm;
     barBpms.push(bpm);
@@ -650,6 +674,20 @@ function buildLevel2BeatTimeline() {
 
   matchState.beatTimes = beatTimes;
   matchState.barBpms = barBpms;
+}
+
+function prepareLevel2Bar(barIndex) {
+  if (currentLevel !== 2 || barIndex === 0) {
+    return;
+  }
+
+  buildLevel2BeatTimeline(barIndex);
+  for (const cachedBar of matchState.attackPatterns.keys()) {
+    if (cachedBar > barIndex) {
+      matchState.attackPatterns.delete(cachedBar);
+    }
+  }
+  getAttackPattern(barIndex + 1);
 }
 
 function getCurrentTick(time) {
@@ -821,7 +859,7 @@ function resetMatch() {
   matchState.beatTimes = [];
   matchState.barBpms = [];
   if (currentLevel === 2) {
-    buildLevel2BeatTimeline();
+    buildLevel2BeatTimeline(0);
     matchState.bpm = matchState.barBpms[0];
   }
   getAttackPattern(0);
@@ -932,6 +970,17 @@ function advanceGame(deltaSeconds) {
       : getCurrentTick(matchState.elapsed)
     : Math.floor(matchState.elapsed * matchState.bpm / 60);
   matchState.elapsed += deltaSeconds;
+  const stageDuration = currentLevel === 2 ? LEVEL2_STAGE_DURATION : LEVEL1_STAGE_DURATION;
+  matchState.levelStage = Math.min(4, Math.floor(matchState.elapsed / stageDuration) + 1);
+  if (currentLevel === 2) {
+    let nextBar = Math.max(1, Math.ceil((previousBeat + 1) / 8));
+    let crossedThrough = getCurrentTick(matchState.elapsed);
+    while (nextBar <= Math.floor(crossedThrough / 8)) {
+    prepareLevel2Bar(nextBar);
+    nextBar += 1;
+    crossedThrough = getCurrentTick(matchState.elapsed);
+    }
+  }
   const progress = getLevelProgress();
   matchState.bpm = progress.bpm;
   matchState.levelStage = progress.stage;
@@ -1268,7 +1317,8 @@ function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   const x = width * 0.75;
   const tagY = footY - fighterSize - 35;
   const cueY = tagY - 26;
-  const urgency = Math.max(0, Math.min(1, 1 - cue.beatsUntil / 2.5));
+  const warningLead = currentLevel === 2 ? getLevel2HazardLeadBeats() : 2.5;
+  const urgency = Math.max(0, Math.min(1, 1 - cue.beatsUntil / warningLead));
   const pulse = 0.58 + urgency * 0.3 + beatPulse * 0.12;
   const beatsUntil = Math.ceil(cue.beatsUntil);
   const laneNames = ["A / LEFT", "S / DOWN", "W / UP", "D / RIGHT"];
@@ -1312,9 +1362,12 @@ function drawLevel2Hazards(cue) {
   const subdivisionPhase = beatPosition - Math.floor(beatPosition);
   const rhythmicPulse = (1 + Math.cos(subdivisionPhase * Math.PI * 2)) / 2;
   const secondsToAttack = Math.max(0, cue.attackTime - matchState.elapsed);
-  const leadIn = 2.5 * 60 / matchState.bpm;
+  const difficultyShift = getLevel2DifficultyShift();
+  const hazardSpeed = 1 + (matchState.levelStage - 1) * 0.14 + difficultyShift * 0.1;
+  const leadIn = getLevel2HazardLeadBeats() * 60 / matchState.bpm;
   const approach = Math.max(0, Math.min(1, 1 - secondsToAttack / leadIn));
   const easedApproach = approach * approach * (3 - 2 * approach);
+  const motionProgress = Math.pow(easedApproach, 1 / hazardSpeed);
   const urgency = 0.28 + approach * 0.52 + rhythmicPulse * 0.2;
   const hazardColor = cue.hazard === "pulse"
     ? colors.pink
@@ -1339,8 +1392,8 @@ function drawLevel2Hazards(cue) {
   context.lineJoin = "round";
 
   if (cue.hazard === "sweep") {
-    const sweepX = width * 0.78 + (laneX - width * 0.78) * easedApproach;
-    const beamHalfWidth = 18 + approach * 12;
+    const sweepX = width * 0.78 + (laneX - width * 0.78) * motionProgress;
+    const beamHalfWidth = 18 + motionProgress * 12;
     context.lineWidth = 7 + rhythmicPulse * 3;
     context.beginPath();
     context.moveTo(sweepX - beamHalfWidth, centerY + 36);
@@ -1353,7 +1406,7 @@ function drawLevel2Hazards(cue) {
     context.lineTo(sweepX + beamHalfWidth * 1.8, centerY - 40);
     context.stroke();
   } else if (cue.hazard === "pulse") {
-    const radius = 16 + easedApproach * 76 + rhythmicPulse * 8;
+    const radius = 16 + motionProgress * 76 + rhythmicPulse * 8;
     context.lineWidth = 3 + rhythmicPulse * 2;
     context.beginPath();
     context.arc(laneX, centerY, radius, 0, Math.PI * 2);
@@ -1363,8 +1416,8 @@ function drawLevel2Hazards(cue) {
     context.arc(laneX, centerY, radius * 0.66, 0, Math.PI * 2);
     context.stroke();
   } else {
-    const extent = 24 + easedApproach * 34;
-    const angle = easedApproach * Math.PI / 4 + subdivisionPhase * 0.12;
+    const extent = 24 + motionProgress * 34;
+    const angle = motionProgress * Math.PI / 4 + subdivisionPhase * 0.12;
     context.lineWidth = 5 + rhythmicPulse * 2;
     context.beginPath();
     context.moveTo(laneX - Math.cos(angle) * extent, centerY - Math.sin(angle) * extent);

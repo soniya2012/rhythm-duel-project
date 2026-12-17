@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trip Genie - Your Travel Companion</title>
+    <link rel="stylesheet" href="css/style.css">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+</head>
+<body>
+    <header class="navbar">
+        <div class="container">
+            <div class="nav-brand">
+                <h1><i class="fas fa-map-marked-alt"></i> Trip Genie</h1>
+            </div>
+            <nav class="nav-menu">
+                <ul>
+                    <li><a href="#home" class="nav-link active">Home</a></li>
+                    <li><a href="#search" class="nav-link">Search</a></li>
+                    <li><a href="#my-plan" class="nav-link">My Plan</a></li>
+                    <li><a href="#itinerary" class="nav-link">Itinerary</a></li>
+                </ul>
+            </nav>
+        </div>
+    </header>
+
+    <main>
+        <!-- Home Section -->
+        <section id="home" class="section active">
+            <div class="hero">
+                <div class="hero-content">
+                    <h2>Discover Amazing Places</h2>
+                    <p>Find the best restaurants, attractions, and experiences around the world</p>
+                    <div class="search-bar">
+                        <input type="text" id="location-search" placeholder="Search destinations...">
+                        <button onclick="searchLocation()"><i class="fas fa-search"></i></button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="container">
+                <h3>Popular Destinations</h3>
+                <div class="destinations-grid">
+                    <div class="destination-card" onclick="loadDestination('paris')">
+                        <img src="https://images.unsplash.com/photo-1502602898536-47ad22581b52?w=300&h=200&fit=crop" alt="Paris">
+                        <div class="card-content">
+                            <h4>Paris, France</h4>
+                            <p>City of Light and Love</p>
+                            <div class="rating">
+                                <span class="stars">★★★★★</span>
+                                <span>4.8</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="destination-card" onclick="loadDestination('tokyo')">
+                        <img src="https://images.unsplash.com/photo-1540959733332-eab4deabeeaf?w=300&h=200&fit=crop" alt="Tokyo">
+                        <div class="card-content">
+                            <h4>Tokyo, Japan</h4>
+                            <p>Modern metropolis meets tradition</p>
+                            <div class="rating">
+                                <span class="stars">★★★★★</span>
+                                <span>4.7</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="destination-card" onclick="loadDestination('nyc')">
+                        <img src="https://images.unsplash.com/photo-1496442226666-8d4d0e62e6e9?w=300&h=200&fit=crop" alt="New York">
+                        <div class="card-content">
+                            <h4>New York, USA</h4>
+                            <p>The city that never sleeps</p>
+                            <div class="rating">
+                                <span class="stars">★★★★☆</span>
+                                <span>4.6</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Search Section -->
+        <section id="search" class="section">
+            <div class="container">
+                <h2>Search Results</h2>
+                <div class="filters">
+                    <button class="filter-btn active" onclick="filterResults('all')">All</button>
+                    <button class="filter-btn" onclick="filterResults('restaurants')">Restaurants</button>
+                    <button class="filter-btn" onclick="filterResults('attractions')">Attractions</button>
+                    <button class="filter-btn" onclick="filterResults('hotels')">Hotels</button>
+                </div>
+                <div id="search-results" class="results-grid">
+                    <!-- Search results will be populated here -->
+                </div>
+            </div>
+        </section>
+
+        <!-- My Plan Section -->
+        <section id="my-plan" class="section">
+            <div class="container">
+                <h2>My Travel Plan</h2>
+                <div class="plan-container">
+                    <div class="favorites-list">
+                        <h3>Saved Places</h3>
+                        <div id="favorites-container">
+                            <p class="empty-state">No places saved yet. Start exploring and add your favorites!</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Itinerary Section -->
+        <section id="itinerary" class="section">
+            <div class="container">
+                <h2>Day Itinerary Generator</h2>
+                <div class="itinerary-generator">
+                    <div class="generator-form">
+                        <label for="itinerary-city">Select City:</label>
+                        <select id="itinerary-city">
+                            <option value="paris">Paris, France</option>
+                            <option value="tokyo">Tokyo, Japan</option>
+                            <option value="nyc">New York, USA</option>
+                        </select>
+                        <label for="itinerary-days">Number of Days:</label>
+                        <input type="number" id="itinerary-days" min="1" max="7" value="1">
+                        <button onclick="generateItinerary()" class="generate-btn">Generate Itinerary</button>
+                    </div>
+                    <div id="generated-itinerary" class="itinerary-result">
+                        <!-- Generated itinerary will appear here -->
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Place Detail Modal -->
+    <div id="detail-modal" class="modal">
+        <div class="modal-content">
+            <span class="close" onclick="closeModal()">&times;</span>
+            <div id="modal-body">
+                <!-- Place details will be loaded here -->
+            </div>
+        </div>
+    </div>
+
+    <script src="js/app.js"></script>
+</body>
+</html>
