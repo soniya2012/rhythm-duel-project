@@ -47,12 +47,13 @@ const matchState = {
   elapsed: 0,
   bpm: 120,
   attackPatterns: new Map(),
-  lastAttack: null,
   pendingAttacks: [],
-  defendedBeats: new Set(),
+  playerProjectiles: [],
+  defendedBeats: new Map(),
   lastInput: null,
   lastPlayerStrike: null,
   lastDefense: null,
+  lastCollision: null,
 };
 
 let selectedBpm = 120;
@@ -73,6 +74,7 @@ let previousTime = 0;
 let gameState = GAME_STATES.READY;
 let uiButtons = [];
 let pointerPosition = { x: -1, y: -1 };
+let showHitboxes = false;
 
 function drawBackground(time) {
   const background = context.createLinearGradient(0, 0, width, height);
@@ -510,12 +512,13 @@ function resetMatch() {
   matchState.elapsed = 0;
   matchState.bpm = selectedBpm;
   matchState.attackPatterns.clear();
-  matchState.lastAttack = null;
   matchState.pendingAttacks = [];
+  matchState.playerProjectiles = [];
   matchState.defendedBeats.clear();
   matchState.lastInput = null;
   matchState.lastPlayerStrike = null;
   matchState.lastDefense = null;
+  matchState.lastCollision = null;
   getAttackPattern(0);
   getAttackPattern(1);
 }
@@ -553,19 +556,19 @@ function advanceGame(deltaSeconds) {
 
     if (pattern.steps.includes(beatInBar)) {
       const attackTime = beatIndex * 60 / matchState.bpm;
-      const defended = matchState.defendedBeats.delete(beatIndex);
+      const defense = matchState.defendedBeats.get(beatIndex);
+      matchState.defendedBeats.delete(beatIndex);
       matchState.pendingAttacks.push({
         beatIndex,
         time: attackTime,
         type: pattern.type,
         damage: pattern.damage,
-        defended,
+        defended: Boolean(defense),
+        defenseGrade: defense ? defense.grade : null,
+        defenseLane: defense ? defense.lane : null,
+        position: null,
+        resolved: false,
       });
-      matchState.lastAttack = {
-        time: attackTime,
-        type: pattern.type,
-        beatIndex,
-      };
     }
 
     if (beatInBar === 0) {
@@ -573,18 +576,6 @@ function advanceGame(deltaSeconds) {
     }
 
   }
-
-  const pendingAttacks = [];
-  const defenseWindow = getTimingWindows().good;
-  for (const attack of matchState.pendingAttacks) {
-    if (matchState.elapsed - attack.time <= defenseWindow) {
-      pendingAttacks.push(attack);
-    } else if (!attack.defended) {
-      matchState.player.health = Math.max(0, matchState.player.health - attack.damage);
-      matchState.opponent.score += 75;
-    }
-  }
-  matchState.pendingAttacks = pendingAttacks;
 
   if (
     matchState.player.health <= 0
@@ -648,11 +639,20 @@ function registerPlayerHit(lane, label) {
   if (successful && nearestBeat) {
     if (pendingAttack) {
       pendingAttack.defended = true;
+      pendingAttack.defenseGrade = grade;
+      pendingAttack.defenseLane = lane;
     } else {
-      matchState.defendedBeats.add(nearestBeat.beatIndex);
+      matchState.defendedBeats.set(nearestBeat.beatIndex, { grade, lane });
     }
-    matchState.player.score += points;
-    matchState.opponent.health = Math.max(0, matchState.opponent.health - damage);
+    matchState.playerProjectiles.push({
+      time: matchState.elapsed,
+      lane,
+      grade,
+      damage,
+      points,
+      position: null,
+      resolved: false,
+    });
     matchState.lastDefense = {
       time: matchState.elapsed,
       grade,
@@ -669,13 +669,7 @@ function registerPlayerHit(lane, label) {
   };
   matchState.lastPlayerStrike = grade === "MISS"
     ? { lane, grade, time: matchState.elapsed, successful: false }
-    : successful
-      ? { lane, grade, time: matchState.elapsed, successful: true }
-      : null;
-
-  if (matchState.opponent.health <= 0) {
-    gameState = GAME_STATES.GAME_OVER;
-  }
+    : null;
 }
 
 function changeTempo(amount) {
@@ -720,6 +714,135 @@ function getNextAttackCue() {
   return null;
 }
 
+function getFighterHitbox(x, footY, size, time, isOpponent, beatPulse) {
+  const scale = size / 124;
+  const bob = Math.sin(time * 0.003 + (isOpponent ? 1.8 : 0)) * 2 + beatPulse * 3;
+  return {
+    left: x - 38 * scale,
+    right: x + 38 * scale,
+    top: footY + bob - 132 * scale,
+    bottom: footY + bob + 2,
+  };
+}
+
+function circleIntersectsRect(x, y, radius, rect) {
+  const closestX = Math.max(rect.left, Math.min(x, rect.right));
+  const closestY = Math.max(rect.top, Math.min(y, rect.bottom));
+  const distanceX = x - closestX;
+  const distanceY = y - closestY;
+  return distanceX * distanceX + distanceY * distanceY <= radius * radius;
+}
+
+function updateProjectilePosition(projectile, source, target, direction, duration) {
+  const age = matchState.elapsed - projectile.time;
+  const progress = Math.max(0, Math.min(age / duration, 1));
+  const laneOffset = Number.isInteger(projectile.lane) && projectile.lane >= 0
+    ? (projectile.lane - 1.5) * 5
+    : 0;
+  const startX = direction > 0 ? source.right : source.left;
+  const endX = direction > 0 ? target.left : target.right;
+  const startY = source.top + (source.bottom - source.top) * 0.52 + laneOffset;
+  const endY = target.top + (target.bottom - target.top) * 0.52 + laneOffset;
+
+  projectile.position = {
+    x: startX + (endX - startX) * progress,
+    y: startY + (endY - startY) * progress,
+    startX,
+    startY,
+    progress,
+    age,
+  };
+  return projectile.position;
+}
+
+function setCollisionFeedback(label, x, y, color) {
+  matchState.lastCollision = {
+    label,
+    x,
+    y,
+    color,
+    time: matchState.elapsed,
+  };
+}
+
+function processBattleCollisions(playerHitbox, opponentHitbox) {
+  if (gameState !== GAME_STATES.PLAYING) {
+    return;
+  }
+
+  const activePlayerProjectiles = [];
+  for (const projectile of matchState.playerProjectiles) {
+    const position = updateProjectilePosition(
+      projectile,
+      playerHitbox,
+      opponentHitbox,
+      1,
+      0.24,
+    );
+    const hit = circleIntersectsRect(position.x, position.y, 7, opponentHitbox);
+
+    if (hit) {
+      matchState.opponent.health = Math.max(0, matchState.opponent.health - projectile.damage);
+      matchState.player.score += projectile.points;
+      setCollisionFeedback(
+        projectile.grade === "PERFECT" ? "PERFECT HIT" : "COUNTER HIT",
+        position.x,
+        position.y,
+        colors.cyan,
+      );
+      projectile.resolved = true;
+    } else if (position.age >= 0.24) {
+      setCollisionFeedback("WHIFF", position.x, position.y, colors.muted);
+      projectile.resolved = true;
+    } else {
+      activePlayerProjectiles.push(projectile);
+    }
+  }
+  matchState.playerProjectiles = activePlayerProjectiles;
+
+  const activeOpponentAttacks = [];
+  for (const attack of matchState.pendingAttacks) {
+    const position = updateProjectilePosition(
+      attack,
+      opponentHitbox,
+      playerHitbox,
+      -1,
+      0.28,
+    );
+    const hit = circleIntersectsRect(position.x, position.y, attack.type === "CHARGED" ? 8 : 6, playerHitbox);
+
+    if (hit) {
+      if (attack.defended) {
+        matchState.lastDefense = {
+          time: matchState.elapsed,
+          grade: attack.defenseGrade || "GOOD",
+          lane: attack.defenseLane,
+        };
+        setCollisionFeedback("BLOCKED", position.x, position.y, colors.cyan);
+      } else {
+        matchState.player.health = Math.max(0, matchState.player.health - attack.damage);
+        matchState.opponent.score += 75;
+        setCollisionFeedback("PLAYER HIT", position.x, position.y, colors.pink);
+      }
+      attack.resolved = true;
+    } else if (position.age >= 0.28) {
+      setCollisionFeedback("WHIFF", position.x, position.y, colors.muted);
+      attack.resolved = true;
+    } else {
+      activeOpponentAttacks.push(attack);
+    }
+  }
+  matchState.pendingAttacks = activeOpponentAttacks;
+
+  if (
+    matchState.player.health <= 0
+    || matchState.opponent.health <= 0
+    || matchState.elapsed >= roundDuration
+  ) {
+    gameState = GAME_STATES.GAME_OVER;
+  }
+}
+
 function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   if (!cue) {
     return;
@@ -754,102 +877,98 @@ function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   context.restore();
 }
 
-function drawOpponentStrike(footY, fighterSize) {
-  if (gameState !== GAME_STATES.PLAYING || !matchState.lastAttack) {
+function drawOpponentStrike() {
+  if (gameState !== GAME_STATES.PLAYING) {
     return;
   }
 
-  const age = matchState.elapsed - matchState.lastAttack.time;
-  const duration = 0.28;
-  if (age < 0 || age > duration) {
-    return;
+  for (const attack of matchState.pendingAttacks) {
+    if (!attack.position) {
+      continue;
+    }
+
+    const position = attack.position;
+    const strikeColor = attack.defended
+      ? colors.cyan
+      : attack.type === "CHARGED"
+        ? "#ffb36b"
+        : colors.pink;
+    context.save();
+    context.globalAlpha = 1 - position.progress * 0.25;
+    context.strokeStyle = strikeColor;
+    context.lineWidth = attack.type === "RUSH" ? 3 : 5;
+    context.lineCap = "round";
+    context.shadowColor = strikeColor;
+    context.shadowBlur = 18;
+    context.beginPath();
+    context.moveTo(position.startX, position.startY);
+    context.lineTo(position.x, position.y);
+    context.stroke();
+    context.fillStyle = "#fff1fb";
+    context.beginPath();
+    context.arc(position.x, position.y, attack.type === "CHARGED" ? 7 : 5, 0, Math.PI * 2);
+    context.fill();
+    context.restore();
   }
-
-  const progress = age / duration;
-  const startX = width * 0.75 - fighterSize * 0.12;
-  const targetX = width * 0.25 + fighterSize * 0.12;
-  const orbX = startX + (targetX - startX) * progress;
-  const y = footY - fighterSize * 0.67;
-  const strikeColor = matchState.lastAttack.type === "CHARGED" ? "#ffb36b" : colors.pink;
-
-  context.save();
-  context.globalAlpha = 1 - progress * 0.35;
-  context.strokeStyle = strikeColor;
-  context.lineWidth = matchState.lastAttack.type === "RUSH" ? 3 : 5;
-  context.lineCap = "round";
-  context.shadowColor = strikeColor;
-  context.shadowBlur = 18;
-  context.beginPath();
-  context.moveTo(startX, y);
-  context.lineTo(orbX, y);
-  context.stroke();
-  context.fillStyle = "#fff1fb";
-  context.beginPath();
-  context.arc(orbX, y, matchState.lastAttack.type === "CHARGED" ? 7 : 5, 0, Math.PI * 2);
-  context.fill();
-  context.restore();
 }
 
-function drawPlayerStrike(footY, fighterSize) {
-  if (
-    gameState !== GAME_STATES.PLAYING
-    || !matchState.lastPlayerStrike
-    || (!matchState.lastPlayerStrike.successful && matchState.lastPlayerStrike.grade !== "MISS")
-  ) {
-    return;
-  }
-
-  const age = matchState.elapsed - matchState.lastPlayerStrike.time;
-  const duration = 0.24;
-  if (age < 0 || age > duration) {
+function drawPlayerStrike(playerHitbox) {
+  if (gameState !== GAME_STATES.PLAYING) {
     return;
   }
 
   const laneColors = [colors.cyan, "#8dffdc", colors.violet, colors.pink];
-  const strike = matchState.lastPlayerStrike;
-  const progress = age / duration;
-  const startX = width * 0.25 + fighterSize * 0.12;
-  const targetX = width * 0.75 - fighterSize * 0.12;
-  const orbX = startX + (targetX - startX) * progress;
-  const laneOffset = strike.lane < 0 ? 0 : (strike.lane - 1.5) * 3;
-  const y = footY - fighterSize * 0.67 + laneOffset;
-  const strikeColor = strike.lane < 0 ? colors.cyan : laneColors[strike.lane];
+  for (const projectile of matchState.playerProjectiles) {
+    if (!projectile.position) {
+      continue;
+    }
 
-  context.save();
-  if (strike.grade === "MISS") {
-    context.globalAlpha = 1 - progress;
-    context.strokeStyle = colors.pink;
-    context.lineWidth = 3;
-    context.shadowColor = colors.pink;
-    context.shadowBlur = 12;
+    const position = projectile.position;
+    const strikeColor = projectile.lane < 0 ? colors.cyan : laneColors[projectile.lane];
+    context.save();
+    context.globalAlpha = 1 - position.progress * 0.35;
+    context.strokeStyle = strikeColor;
+    context.lineWidth = projectile.grade === "PERFECT" ? 5 : 3;
+    context.lineCap = "round";
+    context.shadowColor = strikeColor;
+    context.shadowBlur = 18;
     context.beginPath();
-    context.moveTo(startX - 6, y - 6);
-    context.lineTo(startX + 6, y + 6);
-    context.moveTo(startX + 6, y - 6);
-    context.lineTo(startX - 6, y + 6);
+    context.moveTo(position.startX, position.startY);
+    context.lineTo(position.x, position.y);
     context.stroke();
+    context.fillStyle = colors.white;
+    context.beginPath();
+    context.arc(position.x, position.y, projectile.grade === "PERFECT" ? 6 : 4, 0, Math.PI * 2);
+    context.fill();
     context.restore();
-    return;
   }
 
-  context.globalAlpha = 1 - progress * 0.4;
-  context.strokeStyle = strikeColor;
-  context.lineWidth = strike.grade === "PERFECT" ? 5 : 3;
-  context.lineCap = "round";
-  context.shadowColor = strikeColor;
-  context.shadowBlur = 18;
+  const miss = matchState.lastPlayerStrike;
+  if (!miss || miss.grade !== "MISS") {
+    return;
+  }
+  const age = matchState.elapsed - miss.time;
+  if (age < 0 || age > 0.24) {
+    return;
+  }
+  const centerX = (playerHitbox.left + playerHitbox.right) / 2;
+  const centerY = playerHitbox.top + (playerHitbox.bottom - playerHitbox.top) * 0.52;
+  context.save();
+  context.globalAlpha = 1 - age / 0.24;
+  context.strokeStyle = colors.pink;
+  context.lineWidth = 3;
+  context.shadowColor = colors.pink;
+  context.shadowBlur = 12;
   context.beginPath();
-  context.moveTo(startX, y);
-  context.lineTo(orbX, y);
+  context.moveTo(centerX - 6, centerY - 6);
+  context.lineTo(centerX + 6, centerY + 6);
+  context.moveTo(centerX + 6, centerY - 6);
+  context.lineTo(centerX - 6, centerY + 6);
   context.stroke();
-  context.fillStyle = colors.white;
-  context.beginPath();
-  context.arc(orbX, y, strike.grade === "PERFECT" ? 6 : 4, 0, Math.PI * 2);
-  context.fill();
   context.restore();
 }
 
-function drawPlayerDefense(footY, fighterSize) {
+function drawPlayerDefense(playerHitbox) {
   if (gameState !== GAME_STATES.PLAYING || !matchState.lastDefense) {
     return;
   }
@@ -861,9 +980,9 @@ function drawPlayerDefense(footY, fighterSize) {
   }
 
   const progress = age / duration;
-  const centerX = width * 0.25;
-  const centerY = footY - fighterSize * 0.62;
-  const radius = fighterSize * (0.32 + progress * 0.2);
+  const centerX = (playerHitbox.left + playerHitbox.right) / 2;
+  const centerY = playerHitbox.top + (playerHitbox.bottom - playerHitbox.top) * 0.52;
+  const radius = (playerHitbox.right - playerHitbox.left) * (0.42 + progress * 0.18);
   const shieldColor = matchState.lastDefense.grade === "PERFECT" ? colors.cyan : "#8dffdc";
 
   context.save();
@@ -883,6 +1002,57 @@ function drawPlayerDefense(footY, fighterSize) {
   context.beginPath();
   context.arc(centerX, centerY, radius * 0.72, 0, Math.PI * 2);
   context.stroke();
+  context.restore();
+}
+
+function drawCollisionFeedback() {
+  const collision = matchState.lastCollision;
+  if (!collision) {
+    return;
+  }
+
+  const age = matchState.elapsed - collision.time;
+  const duration = 0.55;
+  if (age < 0 || age > duration) {
+    return;
+  }
+
+  const progress = age / duration;
+  context.save();
+  context.globalAlpha = 1 - progress;
+  context.strokeStyle = collision.color;
+  context.lineWidth = 2;
+  context.shadowColor = collision.color;
+  context.shadowBlur = 16;
+  context.beginPath();
+  context.arc(collision.x, collision.y, 7 + progress * 24, 0, Math.PI * 2);
+  context.stroke();
+  context.textAlign = "center";
+  context.textBaseline = "bottom";
+  context.fillStyle = colors.white;
+  context.font = "800 9px system-ui, sans-serif";
+  context.fillText(collision.label, collision.x, collision.y - 10 - progress * 8);
+  context.restore();
+}
+
+function drawHitboxDebug(hitbox, color, label) {
+  if (!showHitboxes) {
+    return;
+  }
+
+  context.save();
+  context.fillStyle = `${color}14`;
+  context.strokeStyle = color;
+  context.lineWidth = 1;
+  context.setLineDash([4, 3]);
+  context.fillRect(hitbox.left, hitbox.top, hitbox.right - hitbox.left, hitbox.bottom - hitbox.top);
+  context.strokeRect(hitbox.left, hitbox.top, hitbox.right - hitbox.left, hitbox.bottom - hitbox.top);
+  context.setLineDash([]);
+  context.textAlign = "center";
+  context.textBaseline = "bottom";
+  context.fillStyle = color;
+  context.font = "700 7px system-ui, sans-serif";
+  context.fillText(label, (hitbox.left + hitbox.right) / 2, hitbox.top - 3);
   context.restore();
 }
 
@@ -1201,7 +1371,10 @@ function drawGameFooter() {
   context.fillStyle = "rgba(148, 165, 197, 0.85)";
   context.font = "600 9px system-ui, sans-serif";
   context.letterSpacing = "2px";
-  context.fillText(hints[gameState], width / 2, height * 0.91);
+  const hint = showHitboxes && gameState === GAME_STATES.PLAYING
+    ? `${hints[gameState]}  ·  H HITBOXES`
+    : hints[gameState];
+  context.fillText(hint, width / 2, height * 0.91);
   context.letterSpacing = "0px";
 }
 
@@ -1286,7 +1459,6 @@ function drawArena(time, delta) {
   drawBackground(time);
   drawParticles(delta);
   drawHeader();
-  drawHud(time, beatInfo.pulse);
   if (gameState === GAME_STATES.READY) {
     drawWelcome(time);
   } else if (gameState === GAME_STATES.PLAYING) {
@@ -1318,6 +1490,25 @@ function drawArena(time, delta) {
 
   const fighterSize = Math.max(84, Math.min(width * 0.19, height * 0.19, 124));
   const fighterFootY = platformY - platformRadius * 0.2;
+  const playerHitbox = getFighterHitbox(
+    width * 0.25,
+    fighterFootY,
+    fighterSize,
+    time,
+    false,
+    beatInfo.pulse,
+  );
+  const opponentHitbox = getFighterHitbox(
+    width * 0.75,
+    fighterFootY,
+    fighterSize,
+    time,
+    true,
+    beatInfo.pulse,
+  );
+  processBattleCollisions(playerHitbox, opponentHitbox);
+  drawHud(time, beatInfo.pulse);
+
   drawFighter(
     width * 0.25,
     fighterFootY,
@@ -1342,9 +1533,12 @@ function drawArena(time, delta) {
   );
 
   drawAttackCue(attackCue, fighterFootY, fighterSize, beatInfo.pulse);
-  drawOpponentStrike(fighterFootY, fighterSize);
-  drawPlayerDefense(fighterFootY, fighterSize);
-  drawPlayerStrike(fighterFootY, fighterSize);
+  drawOpponentStrike();
+  drawPlayerDefense(playerHitbox);
+  drawPlayerStrike(playerHitbox);
+  drawHitboxDebug(playerHitbox, colors.cyan, "PLAYER HITBOX");
+  drawHitboxDebug(opponentHitbox, colors.pink, "OPPONENT HITBOX");
+  drawCollisionFeedback();
   drawRhythmLanes();
   drawGameFooter();
 
@@ -1389,7 +1583,9 @@ function handleKeyDown(event) {
   }
 
   const key = event.key.toLowerCase();
-  if (gameState === GAME_STATES.READY && key === "enter") {
+  if (key === "h") {
+    showHitboxes = !showHitboxes;
+  } else if (gameState === GAME_STATES.READY && key === "enter") {
     startGame();
   } else if (
     gameState === GAME_STATES.READY
