@@ -15,6 +15,11 @@ const GAME_STATES = {
 const MIN_BPM = 60;
 const MAX_BPM = 180;
 const BPM_STEP = 5;
+const MAX_HEALTH = 100;
+const PLAYER_REWARDS = {
+  PERFECT: { damage: 12, points: 150 },
+  GOOD: { damage: 7, points: 80 },
+};
 const attackPatternTemplates = [
   { steps: [1], type: "QUICK", damage: 6 },
   { steps: [2], type: "CHARGED", damage: 8 },
@@ -42,8 +47,8 @@ const colors = {
 };
 
 const matchState = {
-  player: { health: 100, score: 0, color: colors.cyan },
-  opponent: { health: 100, score: 0, color: colors.pink },
+  player: { health: MAX_HEALTH, score: 0, color: colors.cyan },
+  opponent: { health: MAX_HEALTH, score: 0, color: colors.pink },
   elapsed: 0,
   bpm: 120,
   attackPatterns: new Map(),
@@ -434,7 +439,8 @@ function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight, beatPul
   context.roundRect(barX, barY, healthWidth, barHeight, 3);
   context.fill();
 
-  const fillWidth = healthWidth * Math.max(0, Math.min(100, fighter.health)) / 100;
+  const currentHealth = Math.max(0, Math.min(MAX_HEALTH, fighter.health));
+  const fillWidth = healthWidth * currentHealth / MAX_HEALTH;
   context.save();
   context.beginPath();
   context.roundRect(barX, barY, healthWidth, barHeight, 3);
@@ -455,7 +461,7 @@ function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight, beatPul
   context.textAlign = "right";
   context.fillStyle = colors.white;
   context.font = "700 8px system-ui, sans-serif";
-  context.fillText(`${Math.round(fighter.health)}%`, x + panelWidth - pad, barY + 3);
+  context.fillText(`${Math.round(currentHealth)}%`, x + panelWidth - pad, barY + 3);
   context.restore();
 }
 
@@ -505,9 +511,9 @@ function getAttackPattern(barIndex) {
 }
 
 function resetMatch() {
-  matchState.player.health = 100;
+  matchState.player.health = MAX_HEALTH;
   matchState.player.score = 0;
-  matchState.opponent.health = 100;
+  matchState.opponent.health = MAX_HEALTH;
   matchState.opponent.score = 0;
   matchState.elapsed = 0;
   matchState.bpm = selectedBpm;
@@ -539,6 +545,10 @@ function getTimingWindows() {
     perfect: Math.min(0.09, beatLength * 0.18),
     good: Math.min(0.18, beatLength * 0.36),
   };
+}
+
+function applyDamage(fighter, amount) {
+  fighter.health = Math.max(0, fighter.health - amount);
 }
 
 function advanceGame(deltaSeconds) {
@@ -633,8 +643,9 @@ function registerPlayerHit(lane, label) {
     && (matchState.defendedBeats.has(nearestBeat.beatIndex) || pendingAttack?.defended),
   );
   const successful = grade !== "MISS" && !alreadyDefended;
-  const points = successful ? (grade === "PERFECT" ? 150 : 80) : 0;
-  const damage = successful ? (grade === "PERFECT" ? 14 : 8) : 0;
+  const reward = successful ? PLAYER_REWARDS[grade] : null;
+  const points = reward ? reward.points : 0;
+  const damage = reward ? reward.damage : 0;
 
   if (successful && nearestBeat) {
     if (pendingAttack) {
@@ -782,7 +793,7 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
     const hit = circleIntersectsRect(position.x, position.y, 7, opponentHitbox);
 
     if (hit) {
-      matchState.opponent.health = Math.max(0, matchState.opponent.health - projectile.damage);
+      applyDamage(matchState.opponent, projectile.damage);
       matchState.player.score += projectile.points;
       setCollisionFeedback(
         projectile.grade === "PERFECT" ? "PERFECT HIT" : "COUNTER HIT",
@@ -820,7 +831,7 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
         };
         setCollisionFeedback("BLOCKED", position.x, position.y, colors.cyan);
       } else {
-        matchState.player.health = Math.max(0, matchState.player.health - attack.damage);
+        applyDamage(matchState.player, attack.damage);
         matchState.opponent.score += 75;
         setCollisionFeedback("PLAYER HIT", position.x, position.y, colors.pink);
       }
