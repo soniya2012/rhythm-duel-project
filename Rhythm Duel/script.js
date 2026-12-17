@@ -48,8 +48,11 @@ const matchState = {
   bpm: 120,
   attackPatterns: new Map(),
   lastAttack: null,
+  pendingAttacks: [],
+  defendedBeats: new Set(),
   lastInput: null,
   lastPlayerStrike: null,
+  lastDefense: null,
 };
 
 let selectedBpm = 120;
@@ -508,8 +511,11 @@ function resetMatch() {
   matchState.bpm = selectedBpm;
   matchState.attackPatterns.clear();
   matchState.lastAttack = null;
+  matchState.pendingAttacks = [];
+  matchState.defendedBeats.clear();
   matchState.lastInput = null;
   matchState.lastPlayerStrike = null;
+  matchState.lastDefense = null;
   getAttackPattern(0);
   getAttackPattern(1);
 }
@@ -522,6 +528,14 @@ function startGame() {
 function returnToMenu() {
   resetMatch();
   gameState = GAME_STATES.READY;
+}
+
+function getTimingWindows() {
+  const beatLength = 60 / matchState.bpm;
+  return {
+    perfect: Math.min(0.09, beatLength * 0.18),
+    good: Math.min(0.18, beatLength * 0.36),
+  };
 }
 
 function advanceGame(deltaSeconds) {
@@ -538,11 +552,19 @@ function advanceGame(deltaSeconds) {
     const pattern = getAttackPattern(barIndex);
 
     if (pattern.steps.includes(beatInBar)) {
-      matchState.player.health = Math.max(0, matchState.player.health - pattern.damage);
-      matchState.opponent.score += 75;
-      matchState.lastAttack = {
-        time: beatIndex * 60 / matchState.bpm,
+      const attackTime = beatIndex * 60 / matchState.bpm;
+      const defended = matchState.defendedBeats.delete(beatIndex);
+      matchState.pendingAttacks.push({
+        beatIndex,
+        time: attackTime,
         type: pattern.type,
+        damage: pattern.damage,
+        defended,
+      });
+      matchState.lastAttack = {
+        time: attackTime,
+        type: pattern.type,
+        beatIndex,
       };
     }
 
@@ -550,11 +572,19 @@ function advanceGame(deltaSeconds) {
       getAttackPattern(barIndex + 1);
     }
 
-    if (matchState.player.health <= 0) {
-      gameState = GAME_STATES.GAME_OVER;
-      break;
+  }
+
+  const pendingAttacks = [];
+  const defenseWindow = getTimingWindows().good;
+  for (const attack of matchState.pendingAttacks) {
+    if (matchState.elapsed - attack.time <= defenseWindow) {
+      pendingAttacks.push(attack);
+    } else if (!attack.defended) {
+      matchState.player.health = Math.max(0, matchState.player.health - attack.damage);
+      matchState.opponent.score += 75;
     }
   }
+  matchState.pendingAttacks = pendingAttacks;
 
   if (
     matchState.player.health <= 0
@@ -582,7 +612,7 @@ function findNearestOpponentBeat(inputTime) {
     const time = beatIndex * 60 / matchState.bpm;
     const offset = inputTime - time;
     if (!nearest || Math.abs(offset) < Math.abs(nearest.offset)) {
-      nearest = { time, offset };
+      nearest = { beatIndex, time, offset };
     }
   }
 
@@ -594,36 +624,54 @@ function registerPlayerHit(lane, label) {
     return;
   }
 
-  const beatLength = 60 / matchState.bpm;
+  matchState.lastDefense = null;
+  matchState.lastPlayerStrike = null;
   const nearestBeat = findNearestOpponentBeat(matchState.elapsed);
   const timingOffset = nearestBeat ? Math.abs(nearestBeat.offset) : Infinity;
-  const perfectWindow = Math.min(0.09, beatLength * 0.18);
-  const goodWindow = Math.min(0.18, beatLength * 0.36);
-  const grade = timingOffset <= perfectWindow
+  const windows = getTimingWindows();
+  const grade = timingOffset <= windows.perfect
     ? "PERFECT"
-    : timingOffset <= goodWindow
+    : timingOffset <= windows.good
       ? "GOOD"
       : "MISS";
-  const points = grade === "PERFECT" ? 150 : grade === "GOOD" ? 80 : 0;
-  const damage = grade === "PERFECT" ? 14 : grade === "GOOD" ? 8 : 0;
-
-  matchState.player.score += points;
-  matchState.opponent.health = Math.max(
-    0,
-    matchState.opponent.health - damage,
+  const pendingAttack = nearestBeat
+    ? matchState.pendingAttacks.find((attack) => attack.beatIndex === nearestBeat.beatIndex)
+    : null;
+  const alreadyDefended = Boolean(
+    nearestBeat
+    && (matchState.defendedBeats.has(nearestBeat.beatIndex) || pendingAttack?.defended),
   );
+  const successful = grade !== "MISS" && !alreadyDefended;
+  const points = successful ? (grade === "PERFECT" ? 150 : 80) : 0;
+  const damage = successful ? (grade === "PERFECT" ? 14 : 8) : 0;
+
+  if (successful && nearestBeat) {
+    if (pendingAttack) {
+      pendingAttack.defended = true;
+    } else {
+      matchState.defendedBeats.add(nearestBeat.beatIndex);
+    }
+    matchState.player.score += points;
+    matchState.opponent.health = Math.max(0, matchState.opponent.health - damage);
+    matchState.lastDefense = {
+      time: matchState.elapsed,
+      grade,
+      lane,
+    };
+  }
   matchState.lastInput = {
     lane,
     label,
     grade,
+    successful,
     offsetMs: nearestBeat ? Math.round(nearestBeat.offset * 1000) : null,
     time: matchState.elapsed,
   };
-  matchState.lastPlayerStrike = {
-    lane,
-    grade,
-    time: matchState.elapsed,
-  };
+  matchState.lastPlayerStrike = grade === "MISS"
+    ? { lane, grade, time: matchState.elapsed, successful: false }
+    : successful
+      ? { lane, grade, time: matchState.elapsed, successful: true }
+      : null;
 
   if (matchState.opponent.health <= 0) {
     gameState = GAME_STATES.GAME_OVER;
@@ -743,7 +791,11 @@ function drawOpponentStrike(footY, fighterSize) {
 }
 
 function drawPlayerStrike(footY, fighterSize) {
-  if (gameState !== GAME_STATES.PLAYING || !matchState.lastPlayerStrike) {
+  if (
+    gameState !== GAME_STATES.PLAYING
+    || !matchState.lastPlayerStrike
+    || (!matchState.lastPlayerStrike.successful && matchState.lastPlayerStrike.grade !== "MISS")
+  ) {
     return;
   }
 
@@ -797,6 +849,43 @@ function drawPlayerStrike(footY, fighterSize) {
   context.restore();
 }
 
+function drawPlayerDefense(footY, fighterSize) {
+  if (gameState !== GAME_STATES.PLAYING || !matchState.lastDefense) {
+    return;
+  }
+
+  const age = matchState.elapsed - matchState.lastDefense.time;
+  const duration = 0.42;
+  if (age < 0 || age > duration) {
+    return;
+  }
+
+  const progress = age / duration;
+  const centerX = width * 0.25;
+  const centerY = footY - fighterSize * 0.62;
+  const radius = fighterSize * (0.32 + progress * 0.2);
+  const shieldColor = matchState.lastDefense.grade === "PERFECT" ? colors.cyan : "#8dffdc";
+
+  context.save();
+  context.globalAlpha = 1 - progress;
+  context.fillStyle = matchState.lastDefense.grade === "PERFECT"
+    ? "rgba(86, 246, 255, 0.14)"
+    : "rgba(141, 255, 220, 0.12)";
+  context.strokeStyle = shieldColor;
+  context.lineWidth = 2.5;
+  context.shadowColor = shieldColor;
+  context.shadowBlur = 20;
+  context.beginPath();
+  context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
+  context.lineWidth = 1;
+  context.beginPath();
+  context.arc(centerX, centerY, radius * 0.72, 0, Math.PI * 2);
+  context.stroke();
+  context.restore();
+}
+
 function drawRhythmLanes() {
   if (gameState === GAME_STATES.READY) {
     return;
@@ -817,6 +906,13 @@ function drawRhythmLanes() {
     const x = startX + lane * (tileWidth + gap);
     const active = lastInput?.lane === lane && inputAge < 0.45;
     const fade = active ? Math.max(0, 1 - inputAge / 0.45) : 0;
+    const laneText = active
+      ? lastInput.successful
+        ? "PARRY"
+        : lastInput.grade === "MISS"
+          ? "MISS"
+          : "USED"
+      : label;
 
     context.save();
     context.shadowColor = laneColors[lane];
@@ -834,7 +930,7 @@ function drawRhythmLanes() {
     context.textBaseline = "middle";
     context.fillStyle = active ? colors.white : colors.muted;
     context.font = "700 7px system-ui, sans-serif";
-    context.fillText(label, x + tileWidth / 2, centerY);
+    context.fillText(laneText, x + tileWidth / 2, centerY);
     context.restore();
 
     if (active) {
@@ -1247,6 +1343,7 @@ function drawArena(time, delta) {
 
   drawAttackCue(attackCue, fighterFootY, fighterSize, beatInfo.pulse);
   drawOpponentStrike(fighterFootY, fighterSize);
+  drawPlayerDefense(fighterFootY, fighterSize);
   drawPlayerStrike(fighterFootY, fighterSize);
   drawRhythmLanes();
   drawGameFooter();
