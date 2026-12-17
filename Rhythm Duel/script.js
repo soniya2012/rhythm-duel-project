@@ -565,23 +565,47 @@ function advanceGame(deltaSeconds) {
   }
 }
 
+function findNearestOpponentBeat(inputTime) {
+  const beatPosition = inputTime * matchState.bpm / 60;
+  const currentBeat = Math.floor(beatPosition);
+  const firstBeat = Math.max(1, currentBeat - 4);
+  let nearest = null;
+
+  for (let beatIndex = firstBeat; beatIndex <= currentBeat + 8; beatIndex += 1) {
+    const barIndex = Math.floor(beatIndex / 4);
+    const beatInBar = beatIndex % 4;
+    const pattern = getAttackPattern(barIndex);
+    if (!pattern.steps.includes(beatInBar)) {
+      continue;
+    }
+
+    const time = beatIndex * 60 / matchState.bpm;
+    const offset = inputTime - time;
+    if (!nearest || Math.abs(offset) < Math.abs(nearest.offset)) {
+      nearest = { time, offset };
+    }
+  }
+
+  return nearest;
+}
+
 function registerPlayerHit(lane, label) {
   if (gameState !== GAME_STATES.PLAYING) {
     return;
   }
 
   const beatLength = 60 / matchState.bpm;
-  const beatPhase = (matchState.elapsed / beatLength) % 1;
-  const timingOffset = Math.min(beatPhase, 1 - beatPhase) * beatLength;
+  const nearestBeat = findNearestOpponentBeat(matchState.elapsed);
+  const timingOffset = nearestBeat ? Math.abs(nearestBeat.offset) : Infinity;
   const perfectWindow = Math.min(0.09, beatLength * 0.18);
   const goodWindow = Math.min(0.18, beatLength * 0.36);
   const grade = timingOffset <= perfectWindow
     ? "PERFECT"
     : timingOffset <= goodWindow
       ? "GOOD"
-      : "OFF BEAT";
-  const points = grade === "PERFECT" ? 150 : grade === "GOOD" ? 80 : 10;
-  const damage = grade === "PERFECT" ? 14 : grade === "GOOD" ? 8 : 2;
+      : "MISS";
+  const points = grade === "PERFECT" ? 150 : grade === "GOOD" ? 80 : 0;
+  const damage = grade === "PERFECT" ? 14 : grade === "GOOD" ? 8 : 0;
 
   matchState.player.score += points;
   matchState.opponent.health = Math.max(
@@ -592,7 +616,7 @@ function registerPlayerHit(lane, label) {
     lane,
     label,
     grade,
-    points,
+    offsetMs: nearestBeat ? Math.round(nearestBeat.offset * 1000) : null,
     time: matchState.elapsed,
   };
   matchState.lastPlayerStrike = {
@@ -740,7 +764,23 @@ function drawPlayerStrike(footY, fighterSize) {
   const strikeColor = strike.lane < 0 ? colors.cyan : laneColors[strike.lane];
 
   context.save();
-  context.globalAlpha = (1 - progress * 0.4) * (strike.grade === "OFF BEAT" ? 0.55 : 1);
+  if (strike.grade === "MISS") {
+    context.globalAlpha = 1 - progress;
+    context.strokeStyle = colors.pink;
+    context.lineWidth = 3;
+    context.shadowColor = colors.pink;
+    context.shadowBlur = 12;
+    context.beginPath();
+    context.moveTo(startX - 6, y - 6);
+    context.lineTo(startX + 6, y + 6);
+    context.moveTo(startX + 6, y - 6);
+    context.lineTo(startX - 6, y + 6);
+    context.stroke();
+    context.restore();
+    return;
+  }
+
+  context.globalAlpha = 1 - progress * 0.4;
   context.strokeStyle = strikeColor;
   context.lineWidth = strike.grade === "PERFECT" ? 5 : 3;
   context.lineCap = "round";
@@ -807,8 +847,11 @@ function drawRhythmLanes() {
         : lastInput.grade === "GOOD"
           ? "#8dffdc"
           : colors.pink;
-      context.font = "800 8px system-ui, sans-serif";
-      context.fillText(`${lastInput.grade}  +${lastInput.points}`, x + tileWidth / 2, centerY - 21);
+      context.font = "800 7px system-ui, sans-serif";
+      const offset = lastInput.offsetMs === null
+        ? ""
+        : `${lastInput.offsetMs > 0 ? "+" : ""}${lastInput.offsetMs}ms`;
+      context.fillText(`${lastInput.grade} ${offset}`, x + tileWidth / 2, centerY - 21);
       context.restore();
     }
   });
@@ -818,9 +861,12 @@ function drawRhythmLanes() {
     context.globalAlpha = Math.max(0, 1 - inputAge / 0.45);
     context.textAlign = "center";
     context.textBaseline = "middle";
-    context.fillStyle = colors.cyan;
+    context.fillStyle = lastInput.grade === "MISS" ? colors.pink : colors.cyan;
     context.font = "800 9px system-ui, sans-serif";
-    context.fillText(`SPACE  ${lastInput.grade}  +${lastInput.points}`, width / 2, centerY - 23);
+    const offset = lastInput.offsetMs === null
+      ? ""
+      : `${lastInput.offsetMs > 0 ? "+" : ""}${lastInput.offsetMs}ms`;
+    context.fillText(`SPACE  ${lastInput.grade}  ${offset}`, width / 2, centerY - 23);
     context.restore();
   }
 }
@@ -980,7 +1026,7 @@ function drawGameBanner(beatInfo) {
 
   context.fillStyle = colors.muted;
   context.font = "11px system-ui, sans-serif";
-  context.fillText("A/S/W/D OR ARROWS  ·  STRIKE ON BEAT", centerX, titleY + 34);
+  context.fillText("A/S/W/D OR ARROWS  ·  MATCH OPPONENT BEATS", centerX, titleY + 34);
 
   drawBeatIndicator(centerX, titleY + 59, beatInfo, width < 520);
 }
