@@ -1121,6 +1121,8 @@ function getNextAttackCue() {
         hazard: pattern.hazard || null,
         lane: currentLevel === 2 ? pattern.lanes[stepInBar] : null,
         syncopated: currentLevel === 2 && stepInBar % 2 === 1,
+        attackTime,
+        tickIndex: beatIndex,
         beatsUntil: Math.max(0, (attackTime - matchState.elapsed) * matchState.bpm / 60),
       };
     }
@@ -1266,8 +1268,8 @@ function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   const x = width * 0.75;
   const tagY = footY - fighterSize - 35;
   const cueY = tagY - 26;
-  const urgency = Math.max(0, 1 - (cue.beatsUntil - 1) / 3);
-  const pulse = 0.65 + urgency * 0.2 + beatPulse * 0.15;
+  const urgency = Math.max(0, Math.min(1, 1 - cue.beatsUntil / 2.5));
+  const pulse = 0.58 + urgency * 0.3 + beatPulse * 0.12;
   const beatsUntil = Math.ceil(cue.beatsUntil);
   const laneNames = ["A / LEFT", "S / DOWN", "W / UP", "D / RIGHT"];
   const laneWarning = currentLevel === 2 && Number.isInteger(cue.lane)
@@ -1298,60 +1300,115 @@ function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   context.restore();
 }
 
-function drawLevel2Hazards(cue, time) {
+function drawLevel2Hazards(cue) {
   if (gameState !== GAME_STATES.PLAYING || currentLevel !== 2 || !cue?.hazard) {
     return;
   }
 
   const centerX = width / 2;
   const centerY = height * 0.565;
-  const warning = Math.max(0, Math.min(1, 1 - (cue.beatsUntil - 1) / 3));
-  const alpha = 0.18 + warning * 0.4;
-  const pulse = 0.75 + (Math.sin(time * 0.012) + 1) * 0.12;
-  const hazardColor = "#ffb36b";
+  const laneX = width * (0.27 + (cue.lane || 0) * 0.153);
+  const beatPosition = getBeatPositionAtTime(matchState.elapsed) * 2;
+  const subdivisionPhase = beatPosition - Math.floor(beatPosition);
+  const rhythmicPulse = (1 + Math.cos(subdivisionPhase * Math.PI * 2)) / 2;
+  const secondsToAttack = Math.max(0, cue.attackTime - matchState.elapsed);
+  const leadIn = 2.5 * 60 / matchState.bpm;
+  const approach = Math.max(0, Math.min(1, 1 - secondsToAttack / leadIn));
+  const easedApproach = approach * approach * (3 - 2 * approach);
+  const urgency = 0.28 + approach * 0.52 + rhythmicPulse * 0.2;
+  const hazardColor = cue.hazard === "pulse"
+    ? colors.pink
+    : cue.hazard === "cross"
+      ? colors.violet
+      : "#ffb36b";
+  const glowRadius = 46 + approach * 54;
+  const glow = context.createRadialGradient(laneX, centerY, 2, laneX, centerY, glowRadius);
+  glow.addColorStop(0, `${hazardColor}55`);
+  glow.addColorStop(0.45, `${hazardColor}24`);
+  glow.addColorStop(1, `${hazardColor}00`);
 
   context.save();
-  context.globalAlpha = alpha * pulse;
+  context.globalAlpha = 0.28 + approach * 0.46;
+  context.fillStyle = glow;
+  context.fillRect(laneX - glowRadius, centerY - glowRadius, glowRadius * 2, glowRadius * 2);
   context.strokeStyle = hazardColor;
-  context.fillStyle = "rgba(255, 179, 107, 0.12)";
+  context.fillStyle = `${hazardColor}22`;
   context.shadowColor = hazardColor;
-  context.shadowBlur = 14 + warning * 12;
-  context.lineWidth = 3 + warning * 2;
+  context.shadowBlur = 16 + approach * 24 + rhythmicPulse * 8;
+  context.lineCap = "round";
+  context.lineJoin = "round";
 
   if (cue.hazard === "sweep") {
-    const progress = (time * 0.0007 + (3 - Math.min(3, cue.beatsUntil)) / 3) % 1;
-    const beamX = width * (0.25 + progress * 0.5);
+    const sweepX = width * 0.78 + (laneX - width * 0.78) * easedApproach;
+    const beamHalfWidth = 18 + approach * 12;
+    context.lineWidth = 7 + rhythmicPulse * 3;
     context.beginPath();
-    context.moveTo(beamX - 18, centerY + 28);
-    context.lineTo(beamX + 18, centerY - 28);
+    context.moveTo(sweepX - beamHalfWidth, centerY + 36);
+    context.lineTo(sweepX + beamHalfWidth, centerY - 36);
     context.stroke();
-    context.lineWidth = 1;
+    context.globalAlpha *= 0.55;
+    context.lineWidth = 2;
     context.beginPath();
-    context.moveTo(beamX - 34, centerY + 32);
-    context.lineTo(beamX + 34, centerY - 32);
+    context.moveTo(sweepX - beamHalfWidth * 1.8, centerY + 40);
+    context.lineTo(sweepX + beamHalfWidth * 1.8, centerY - 40);
     context.stroke();
   } else if (cue.hazard === "pulse") {
-    const radius = 18 + (1 - (cue.beatsUntil % 1)) * 52;
+    const radius = 16 + easedApproach * 76 + rhythmicPulse * 8;
+    context.lineWidth = 3 + rhythmicPulse * 2;
     context.beginPath();
-    context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    context.arc(laneX, centerY, radius, 0, Math.PI * 2);
     context.stroke();
+    context.globalAlpha *= 0.68;
     context.beginPath();
-    context.arc(centerX, centerY, radius * 0.62, 0, Math.PI * 2);
+    context.arc(laneX, centerY, radius * 0.66, 0, Math.PI * 2);
     context.stroke();
   } else {
-    const extent = 28 + warning * 26;
+    const extent = 24 + easedApproach * 34;
+    const angle = easedApproach * Math.PI / 4 + subdivisionPhase * 0.12;
+    context.lineWidth = 5 + rhythmicPulse * 2;
     context.beginPath();
-    context.moveTo(centerX - extent, centerY - extent);
-    context.lineTo(centerX + extent, centerY + extent);
-    context.moveTo(centerX + extent, centerY - extent);
-    context.lineTo(centerX - extent, centerY + extent);
-    context.stroke();
-    context.beginPath();
-    context.arc(centerX, centerY, 8 + warning * 12, 0, Math.PI * 2);
-    context.fill();
+    context.moveTo(laneX - Math.cos(angle) * extent, centerY - Math.sin(angle) * extent);
+    context.lineTo(laneX + Math.cos(angle) * extent, centerY + Math.sin(angle) * extent);
+    context.moveTo(laneX + Math.sin(angle) * extent, centerY - Math.cos(angle) * extent);
+    context.lineTo(laneX - Math.sin(angle) * extent, centerY + Math.cos(angle) * extent);
     context.stroke();
   }
 
+  for (let spark = 0; spark < 4; spark += 1) {
+    const angle = subdivisionPhase * Math.PI * 2 + spark * Math.PI / 2;
+    const orbit = 18 + approach * 22;
+    context.globalAlpha = 0.35 + rhythmicPulse * 0.55;
+    context.beginPath();
+    context.arc(
+      laneX + Math.cos(angle) * orbit,
+      centerY + Math.sin(angle) * orbit * 0.58,
+      1.5 + rhythmicPulse * 1.5,
+      0,
+      Math.PI * 2,
+    );
+    context.fill();
+  }
+
+  const signalY = centerY + 62;
+  const laneName = ["A", "S", "W", "D"][cue.lane] || "!";
+  context.globalAlpha = 0.65 + urgency * 0.35;
+  context.fillStyle = "rgba(20, 13, 26, 0.94)";
+  context.strokeStyle = hazardColor;
+  context.lineWidth = 1;
+  context.beginPath();
+  context.roundRect(laneX - 42, signalY - 10, 84, 20, 5);
+  context.fill();
+  context.stroke();
+  context.fillStyle = colors.white;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.font = "800 7px system-ui, sans-serif";
+  context.letterSpacing = "1px";
+  context.fillText(
+    `${cue.syncopated ? "OFFBEAT" : "INCOMING"}  ·  ${laneName}`,
+    laneX,
+    signalY,
+  );
   context.restore();
 }
 
@@ -2265,7 +2322,7 @@ function drawArena(time, delta) {
       beatInfo.pulse,
     );
   });
-  drawLevel2Hazards(attackCue, time);
+  drawLevel2Hazards(attackCue);
 
   const fighterSize = Math.max(84, Math.min(width * 0.19, height * 0.19, 124));
   const fighterFootY = platformY - platformRadius * 0.2;
