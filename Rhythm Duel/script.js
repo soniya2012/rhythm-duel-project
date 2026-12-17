@@ -22,6 +22,16 @@ const attackPatternTemplates = [
   { steps: [2, 3], type: "DOUBLE", damage: 4 },
   { steps: [1, 2, 3], type: "RUSH", damage: 3 },
 ];
+const rhythmKeyMap = new Map([
+  ["a", { lane: 0, label: "A / LEFT" }],
+  ["arrowleft", { lane: 0, label: "A / LEFT" }],
+  ["s", { lane: 1, label: "S / DOWN" }],
+  ["arrowdown", { lane: 1, label: "S / DOWN" }],
+  ["w", { lane: 2, label: "W / UP" }],
+  ["arrowup", { lane: 2, label: "W / UP" }],
+  ["d", { lane: 3, label: "D / RIGHT" }],
+  ["arrowright", { lane: 3, label: "D / RIGHT" }],
+]);
 
 const colors = {
   cyan: "#56f6ff",
@@ -38,6 +48,8 @@ const matchState = {
   bpm: 120,
   attackPatterns: new Map(),
   lastAttack: null,
+  lastInput: null,
+  lastPlayerStrike: null,
 };
 
 let selectedBpm = 120;
@@ -496,6 +508,8 @@ function resetMatch() {
   matchState.bpm = selectedBpm;
   matchState.attackPatterns.clear();
   matchState.lastAttack = null;
+  matchState.lastInput = null;
+  matchState.lastPlayerStrike = null;
   getAttackPattern(0);
   getAttackPattern(1);
 }
@@ -551,19 +565,41 @@ function advanceGame(deltaSeconds) {
   }
 }
 
-function registerPlayerHit() {
+function registerPlayerHit(lane, label) {
   if (gameState !== GAME_STATES.PLAYING) {
     return;
   }
 
   const beatLength = 60 / matchState.bpm;
   const beatPhase = (matchState.elapsed / beatLength) % 1;
-  const onBeat = Math.min(beatPhase, 1 - beatPhase) * beatLength < 0.12;
-  matchState.player.score += onBeat ? 100 : 25;
+  const timingOffset = Math.min(beatPhase, 1 - beatPhase) * beatLength;
+  const perfectWindow = Math.min(0.09, beatLength * 0.18);
+  const goodWindow = Math.min(0.18, beatLength * 0.36);
+  const grade = timingOffset <= perfectWindow
+    ? "PERFECT"
+    : timingOffset <= goodWindow
+      ? "GOOD"
+      : "OFF BEAT";
+  const points = grade === "PERFECT" ? 150 : grade === "GOOD" ? 80 : 10;
+  const damage = grade === "PERFECT" ? 14 : grade === "GOOD" ? 8 : 2;
+
+  matchState.player.score += points;
   matchState.opponent.health = Math.max(
     0,
-    matchState.opponent.health - (onBeat ? 12 : 4),
+    matchState.opponent.health - damage,
   );
+  matchState.lastInput = {
+    lane,
+    label,
+    grade,
+    points,
+    time: matchState.elapsed,
+  };
+  matchState.lastPlayerStrike = {
+    lane,
+    grade,
+    time: matchState.elapsed,
+  };
 
   if (matchState.opponent.health <= 0) {
     gameState = GAME_STATES.GAME_OVER;
@@ -680,6 +716,113 @@ function drawOpponentStrike(footY, fighterSize) {
   context.arc(orbX, y, matchState.lastAttack.type === "CHARGED" ? 7 : 5, 0, Math.PI * 2);
   context.fill();
   context.restore();
+}
+
+function drawPlayerStrike(footY, fighterSize) {
+  if (gameState !== GAME_STATES.PLAYING || !matchState.lastPlayerStrike) {
+    return;
+  }
+
+  const age = matchState.elapsed - matchState.lastPlayerStrike.time;
+  const duration = 0.24;
+  if (age < 0 || age > duration) {
+    return;
+  }
+
+  const laneColors = [colors.cyan, "#8dffdc", colors.violet, colors.pink];
+  const strike = matchState.lastPlayerStrike;
+  const progress = age / duration;
+  const startX = width * 0.25 + fighterSize * 0.12;
+  const targetX = width * 0.75 - fighterSize * 0.12;
+  const orbX = startX + (targetX - startX) * progress;
+  const laneOffset = strike.lane < 0 ? 0 : (strike.lane - 1.5) * 3;
+  const y = footY - fighterSize * 0.67 + laneOffset;
+  const strikeColor = strike.lane < 0 ? colors.cyan : laneColors[strike.lane];
+
+  context.save();
+  context.globalAlpha = (1 - progress * 0.4) * (strike.grade === "OFF BEAT" ? 0.55 : 1);
+  context.strokeStyle = strikeColor;
+  context.lineWidth = strike.grade === "PERFECT" ? 5 : 3;
+  context.lineCap = "round";
+  context.shadowColor = strikeColor;
+  context.shadowBlur = 18;
+  context.beginPath();
+  context.moveTo(startX, y);
+  context.lineTo(orbX, y);
+  context.stroke();
+  context.fillStyle = colors.white;
+  context.beginPath();
+  context.arc(orbX, y, strike.grade === "PERFECT" ? 6 : 4, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+}
+
+function drawRhythmLanes() {
+  if (gameState === GAME_STATES.READY) {
+    return;
+  }
+
+  const laneLabels = ["A / LEFT", "S / DOWN", "W / UP", "D / RIGHT"];
+  const laneColors = [colors.cyan, "#8dffdc", colors.violet, colors.pink];
+  const tileWidth = Math.min(64, width * 0.16);
+  const tileHeight = 28;
+  const gap = Math.min(10, width * 0.024);
+  const totalWidth = tileWidth * laneLabels.length + gap * (laneLabels.length - 1);
+  const startX = (width - totalWidth) / 2;
+  const centerY = height * 0.84;
+  const lastInput = matchState.lastInput;
+  const inputAge = lastInput ? matchState.elapsed - lastInput.time : Infinity;
+
+  laneLabels.forEach((label, lane) => {
+    const x = startX + lane * (tileWidth + gap);
+    const active = lastInput?.lane === lane && inputAge < 0.45;
+    const fade = active ? Math.max(0, 1 - inputAge / 0.45) : 0;
+
+    context.save();
+    context.shadowColor = laneColors[lane];
+    context.shadowBlur = fade * 18;
+    context.fillStyle = active
+      ? `rgba(20, 52, 75, ${0.72 + fade * 0.2})`
+      : "rgba(10, 15, 32, 0.78)";
+    context.strokeStyle = active ? laneColors[lane] : "rgba(148, 165, 197, 0.3)";
+    context.lineWidth = active ? 1.5 : 1;
+    context.beginPath();
+    context.roundRect(x, centerY - tileHeight / 2, tileWidth, tileHeight, 5);
+    context.fill();
+    context.stroke();
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = active ? colors.white : colors.muted;
+    context.font = "700 7px system-ui, sans-serif";
+    context.fillText(label, x + tileWidth / 2, centerY);
+    context.restore();
+
+    if (active) {
+      context.save();
+      context.globalAlpha = fade;
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillStyle = lastInput.grade === "PERFECT"
+        ? colors.cyan
+        : lastInput.grade === "GOOD"
+          ? "#8dffdc"
+          : colors.pink;
+      context.font = "800 8px system-ui, sans-serif";
+      context.fillText(`${lastInput.grade}  +${lastInput.points}`, x + tileWidth / 2, centerY - 21);
+      context.restore();
+    }
+  });
+
+  if (lastInput?.lane === -1 && inputAge < 0.45) {
+    context.save();
+    context.globalAlpha = Math.max(0, 1 - inputAge / 0.45);
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = colors.cyan;
+    context.font = "800 9px system-ui, sans-serif";
+    context.fillText(`SPACE  ${lastInput.grade}  +${lastInput.points}`, width / 2, centerY - 23);
+    context.restore();
+  }
 }
 
 function drawButton(label, centerX, centerY, buttonWidth, buttonHeight, action, secondary) {
@@ -837,7 +980,7 @@ function drawGameBanner(beatInfo) {
 
   context.fillStyle = colors.muted;
   context.font = "11px system-ui, sans-serif";
-  context.fillText("PRESS SPACE ON THE BEAT TO STRIKE", centerX, titleY + 34);
+  context.fillText("A/S/W/D OR ARROWS  ·  STRIKE ON BEAT", centerX, titleY + 34);
 
   drawBeatIndicator(centerX, titleY + 59, beatInfo, width < 520);
 }
@@ -907,7 +1050,7 @@ function drawGameOverlay() {
 function drawGameFooter() {
   const hints = {
     [GAME_STATES.READY]: "ENTER TO START",
-    [GAME_STATES.PLAYING]: "SPACE  STRIKE  ·  P / ESC  PAUSE",
+    [GAME_STATES.PLAYING]: "A S W D / ARROWS  ·  SPACE  ·  P PAUSE",
     [GAME_STATES.PAUSED]: "P / ESC TO RESUME",
     [GAME_STATES.GAME_OVER]: "ENTER TO PLAY AGAIN  ·  M FOR MENU",
   };
@@ -1058,6 +1201,8 @@ function drawArena(time, delta) {
 
   drawAttackCue(attackCue, fighterFootY, fighterSize, beatInfo.pulse);
   drawOpponentStrike(fighterFootY, fighterSize);
+  drawPlayerStrike(fighterFootY, fighterSize);
+  drawRhythmLanes();
   drawGameFooter();
 
   if (gameState === GAME_STATES.READY) {
@@ -1109,9 +1254,13 @@ function handleKeyDown(event) {
   ) {
     event.preventDefault();
     changeTempo(key === "arrowright" ? BPM_STEP : -BPM_STEP);
+  } else if (gameState === GAME_STATES.PLAYING && rhythmKeyMap.has(key)) {
+    event.preventDefault();
+    const rhythmInput = rhythmKeyMap.get(key);
+    registerPlayerHit(rhythmInput.lane, rhythmInput.label);
   } else if (gameState === GAME_STATES.PLAYING && event.code === "Space") {
     event.preventDefault();
-    registerPlayerHit();
+    registerPlayerHit(-1, "SPACE");
   } else if (
     gameState === GAME_STATES.PLAYING
     && (key === "p" || key === "escape")
