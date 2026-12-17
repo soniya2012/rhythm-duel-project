@@ -165,6 +165,165 @@ function drawPlatform(x, y, radius, color, label, title, time, index) {
   context.restore();
 }
 
+function drawLimb(points, color, thickness) {
+  context.beginPath();
+  context.moveTo(points[0][0], points[0][1]);
+  for (let index = 1; index < points.length; index += 1) {
+    context.lineTo(points[index][0], points[index][1]);
+  }
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  context.strokeStyle = "#141a30";
+  context.lineWidth = thickness;
+  context.stroke();
+  context.shadowColor = color;
+  context.shadowBlur = 12;
+  context.strokeStyle = color;
+  context.lineWidth = 2;
+  context.stroke();
+  context.shadowBlur = 0;
+}
+
+function drawFighter(x, footY, size, color, accent, facing, time, isOpponent) {
+  const scale = size / 124;
+  const bob = Math.sin(time * 0.003 + (isOpponent ? 1.8 : 0)) * 3;
+  const name = isOpponent ? "OPPONENT" : "PLAYER 01";
+  const tagWidth = Math.min(108, width * 0.3);
+  const tagY = footY - size - 35;
+
+  context.save();
+  context.translate(x, footY + bob);
+  context.scale(scale * facing, scale);
+
+  const floorGlow = context.createRadialGradient(0, 0, 3, 0, 0, 48);
+  floorGlow.addColorStop(0, `${color}4a`);
+  floorGlow.addColorStop(1, `${color}00`);
+  context.fillStyle = floorGlow;
+  context.beginPath();
+  context.ellipse(0, -1, 46, 12, 0, 0, Math.PI * 2);
+  context.fill();
+
+  drawLimb([[-10, -37], [-16, -18], [-22, -5]], color, 12);
+  drawLimb([[10, -37], [15, -18], [22, -5]], color, 12);
+  drawLimb([[-14, -77], [-27, -64], [-25, -48]], color, 11);
+  drawLimb([[14, -77], [27, -65], [31, -52]], accent, 11);
+
+  context.fillStyle = "#141a30";
+  context.strokeStyle = color;
+  context.lineWidth = 2.5;
+  context.shadowColor = color;
+  context.shadowBlur = 15;
+  context.beginPath();
+  context.moveTo(-16, -83);
+  context.lineTo(11, -86);
+  context.lineTo(20, -69);
+  context.lineTo(16, -43);
+  context.lineTo(9, -36);
+  context.lineTo(-11, -36);
+  context.lineTo(-19, -48);
+  context.closePath();
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+
+  context.fillStyle = `${color}30`;
+  context.beginPath();
+  context.moveTo(-10, -76);
+  context.lineTo(9, -78);
+  context.lineTo(13, -60);
+  context.lineTo(-12, -60);
+  context.closePath();
+  context.fill();
+  context.strokeStyle = accent;
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.moveTo(-10, -55);
+  context.lineTo(10, -55);
+  context.stroke();
+
+  context.fillStyle = "#141a30";
+  context.strokeStyle = color;
+  context.lineWidth = 2.5;
+  context.shadowColor = color;
+  context.shadowBlur = 15;
+  context.beginPath();
+  context.moveTo(-13, -105);
+  context.quadraticCurveTo(-13, -116, -3, -119);
+  context.lineTo(7, -118);
+  context.quadraticCurveTo(17, -114, 16, -102);
+  context.lineTo(12, -91);
+  context.lineTo(-9, -91);
+  context.closePath();
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+
+  context.fillStyle = color;
+  context.shadowColor = color;
+  context.shadowBlur = 12;
+  context.beginPath();
+  context.moveTo(2, -110);
+  context.lineTo(13, -107);
+  context.lineTo(11, -99);
+  context.lineTo(1, -101);
+  context.closePath();
+  context.fill();
+  context.shadowBlur = 0;
+
+  if (isOpponent) {
+    context.strokeStyle = accent;
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(-8, -115);
+    context.lineTo(-17, -126);
+    context.lineTo(-4, -121);
+    context.moveTo(8, -116);
+    context.lineTo(15, -125);
+    context.stroke();
+  } else {
+    context.strokeStyle = accent;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(-7, -117);
+    context.lineTo(-11, -130);
+    context.lineTo(-1, -122);
+    context.stroke();
+    context.fillStyle = accent;
+    context.beginPath();
+    context.arc(-11, -130, 2.5, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  context.fillStyle = "#18213a";
+  context.strokeStyle = color;
+  context.lineWidth = 2;
+  context.beginPath();
+  context.roundRect(-27, -8, 15, 8, 3);
+  context.roundRect(13, -8, 17, 8, 3);
+  context.fill();
+  context.stroke();
+  context.restore();
+
+  context.save();
+  context.fillStyle = "rgba(10, 14, 29, 0.82)";
+  context.strokeStyle = `${color}a8`;
+  context.lineWidth = 1;
+  context.fillRect(x - tagWidth / 2, tagY, tagWidth, 22);
+  context.strokeRect(x - tagWidth / 2, tagY, tagWidth, 22);
+  context.fillStyle = color;
+  context.beginPath();
+  context.arc(x - tagWidth / 2 + 10, tagY + 11, 3, 0, Math.PI * 2);
+  context.fill();
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.white;
+  context.font = "700 9px system-ui, sans-serif";
+  context.letterSpacing = "1px";
+  context.fillText(name, x + 5, tagY + 11);
+  context.letterSpacing = "0px";
+  context.restore();
+}
+
 function drawHeader() {
   const padding = Math.max(22, Math.min(54, width * 0.055));
   const compact = width < 520;
@@ -266,6 +425,29 @@ function drawArena(time, delta) {
       index,
     );
   });
+
+  const fighterSize = Math.max(84, Math.min(width * 0.19, height * 0.19, 124));
+  const fighterFootY = platformY - platformRadius * 0.2;
+  drawFighter(
+    width * 0.25,
+    fighterFootY,
+    fighterSize,
+    colors.cyan,
+    "#8dffdc",
+    1,
+    time,
+    false,
+  );
+  drawFighter(
+    width * 0.75,
+    fighterFootY,
+    fighterSize,
+    colors.pink,
+    colors.violet,
+    -1,
+    time,
+    true,
+  );
 
   context.textAlign = "center";
   context.textBaseline = "middle";
