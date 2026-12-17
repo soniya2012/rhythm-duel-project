@@ -13,6 +13,11 @@ const colors = {
   muted: "#94a5c5",
 };
 
+const matchState = {
+  player: { health: 100, score: 0, color: colors.cyan },
+  opponent: { health: 100, score: 0, color: colors.pink },
+};
+
 const particles = Array.from({ length: 72 }, () => ({
   x: Math.random(),
   y: Math.random(),
@@ -324,6 +329,127 @@ function drawFighter(x, footY, size, color, accent, facing, time, isOpponent) {
   context.restore();
 }
 
+function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight) {
+  const panelHeight = 64;
+  const pad = 10;
+  const healthColor = fighter.health <= 30 ? colors.pink : fighter.color;
+  const healthWidth = panelWidth - 68;
+  const barX = x + 32;
+  const barY = y + 40;
+  const barHeight = 7;
+  const scorePulse = 0.78 + (Math.sin(time * 0.004) + 1) * 0.11;
+
+  context.save();
+  context.shadowColor = fighter.color;
+  context.shadowBlur = 14;
+  context.fillStyle = "rgba(10, 15, 32, 0.88)";
+  context.strokeStyle = `${fighter.color}8a`;
+  context.lineWidth = 1;
+  context.beginPath();
+  context.roundRect(x, y, panelWidth, panelHeight, 7);
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+
+  context.textBaseline = "middle";
+  context.textAlign = alignRight ? "right" : "left";
+  context.fillStyle = fighter.color;
+  context.font = "700 9px system-ui, sans-serif";
+  context.letterSpacing = "1px";
+  context.fillText(name, alignRight ? x + panelWidth - pad : x + pad, y + 21);
+  context.letterSpacing = "0px";
+
+  context.textAlign = alignRight ? "left" : "right";
+  context.fillStyle = colors.muted;
+  context.font = "600 7px system-ui, sans-serif";
+  context.fillText(
+    "SCORE",
+    alignRight ? x + pad : x + panelWidth - pad,
+    y + 10,
+  );
+  context.globalAlpha = scorePulse;
+  context.fillStyle = colors.white;
+  context.shadowColor = fighter.color;
+  context.shadowBlur = 8;
+  context.font = "800 12px ui-monospace, SFMono-Regular, Consolas, monospace";
+  context.fillText(
+    String(fighter.score).padStart(5, "0"),
+    alignRight ? x + pad : x + panelWidth - pad,
+    y + 23,
+  );
+  context.globalAlpha = 1;
+  context.shadowBlur = 0;
+
+  context.textAlign = "left";
+  context.fillStyle = colors.muted;
+  context.font = "700 7px system-ui, sans-serif";
+  context.fillText("HP", x + pad, barY + barHeight / 2);
+
+  context.fillStyle = "rgba(148, 165, 197, 0.18)";
+  context.beginPath();
+  context.roundRect(barX, barY, healthWidth, barHeight, 3);
+  context.fill();
+
+  const fillWidth = healthWidth * Math.max(0, Math.min(100, fighter.health)) / 100;
+  context.save();
+  context.beginPath();
+  context.roundRect(barX, barY, healthWidth, barHeight, 3);
+  context.clip();
+  context.shadowColor = healthColor;
+  context.shadowBlur = 10;
+  context.fillStyle = healthColor;
+  context.fillRect(barX, barY, fillWidth, barHeight);
+  const shimmerX = barX + ((time * 0.12) % Math.max(fillWidth, 1));
+  const shimmer = context.createLinearGradient(shimmerX - 10, 0, shimmerX + 10, 0);
+  shimmer.addColorStop(0, "rgba(255, 255, 255, 0)");
+  shimmer.addColorStop(0.5, "rgba(255, 255, 255, 0.75)");
+  shimmer.addColorStop(1, "rgba(255, 255, 255, 0)");
+  context.fillStyle = shimmer;
+  context.fillRect(barX, barY, fillWidth, barHeight);
+  context.restore();
+
+  context.textAlign = "right";
+  context.fillStyle = colors.white;
+  context.font = "700 8px system-ui, sans-serif";
+  context.fillText(`${Math.round(fighter.health)}%`, x + panelWidth - pad, barY + 3);
+  context.restore();
+}
+
+function drawHud(time) {
+  const padding = Math.max(14, Math.min(24, width * 0.04));
+  const panelWidth = Math.min(290, (width - padding * 2 - 20) / 2);
+  const panelY = 76;
+  const rightX = width - padding - panelWidth;
+
+  drawHudPanel(
+    padding,
+    panelY,
+    panelWidth,
+    "PLAYER 01",
+    matchState.player,
+    time,
+    false,
+  );
+  drawHudPanel(
+    rightX,
+    panelY,
+    panelWidth,
+    "OPPONENT",
+    matchState.opponent,
+    time,
+    true,
+  );
+
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.white;
+  context.shadowColor = colors.violet;
+  context.shadowBlur = 10;
+  context.font = "900 9px system-ui, sans-serif";
+  context.fillText("VS", width / 2, panelY + 31);
+  context.shadowBlur = 0;
+}
+
 function drawHeader() {
   const padding = Math.max(22, Math.min(54, width * 0.055));
   const compact = width < 520;
@@ -353,7 +479,7 @@ function drawHeader() {
 function drawWelcome(time) {
   const centerX = width / 2;
   const compact = width < 520;
-  const titleY = height * (height < 600 ? 0.23 : 0.25);
+  const titleY = height * (height < 600 ? 0.34 : 0.31);
   const titleSize = Math.min(compact ? 35 : 60, width * (compact ? 0.09 : 0.075));
 
   context.textAlign = "center";
@@ -402,6 +528,7 @@ function drawArena(time, delta) {
   drawBackground(time);
   drawParticles(delta);
   drawHeader();
+  drawHud(time);
   drawWelcome(time);
 
   const platformRadius = Math.min(width * 0.105, height * 0.105, 76);
