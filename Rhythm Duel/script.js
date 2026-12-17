@@ -5,6 +5,13 @@ if (!context) {
   throw new Error("Unable to initialize the canvas 2D rendering context.");
 }
 
+const GAME_STATES = {
+  READY: "ready",
+  PLAYING: "playing",
+  PAUSED: "paused",
+  GAME_OVER: "game over",
+};
+
 const colors = {
   cyan: "#56f6ff",
   violet: "#b06cff",
@@ -16,8 +23,11 @@ const colors = {
 const matchState = {
   player: { health: 100, score: 0, color: colors.cyan },
   opponent: { health: 100, score: 0, color: colors.pink },
+  elapsed: 0,
+  nextOpponentAttack: 2.4,
 };
 
+const roundDuration = 60;
 const particles = Array.from({ length: 72 }, () => ({
   x: Math.random(),
   y: Math.random(),
@@ -31,6 +41,9 @@ let width = 0;
 let height = 0;
 let pixelRatio = 1;
 let previousTime = 0;
+let gameState = GAME_STATES.READY;
+let uiButtons = [];
+let pointerPosition = { x: -1, y: -1 };
 
 function drawBackground(time) {
   const background = context.createLinearGradient(0, 0, width, height);
@@ -450,6 +463,223 @@ function drawHud(time) {
   context.shadowBlur = 0;
 }
 
+function resetMatch() {
+  matchState.player.health = 100;
+  matchState.player.score = 0;
+  matchState.opponent.health = 100;
+  matchState.opponent.score = 0;
+  matchState.elapsed = 0;
+  matchState.nextOpponentAttack = 2.4;
+}
+
+function startGame() {
+  resetMatch();
+  gameState = GAME_STATES.PLAYING;
+}
+
+function returnToMenu() {
+  resetMatch();
+  gameState = GAME_STATES.READY;
+}
+
+function advanceGame(deltaSeconds) {
+  if (gameState !== GAME_STATES.PLAYING) {
+    return;
+  }
+
+  matchState.elapsed += deltaSeconds;
+  while (matchState.elapsed >= matchState.nextOpponentAttack) {
+    matchState.nextOpponentAttack += 2.4;
+    matchState.player.health = Math.max(0, matchState.player.health - 7);
+    matchState.opponent.score += 75;
+  }
+
+  if (
+    matchState.player.health <= 0
+    || matchState.opponent.health <= 0
+    || matchState.elapsed >= roundDuration
+  ) {
+    gameState = GAME_STATES.GAME_OVER;
+  }
+}
+
+function registerPlayerHit() {
+  if (gameState !== GAME_STATES.PLAYING) {
+    return;
+  }
+
+  const beatLength = 0.8;
+  const beatPhase = matchState.elapsed % beatLength;
+  const onBeat = Math.min(beatPhase, beatLength - beatPhase) < 0.16;
+  matchState.player.score += onBeat ? 100 : 25;
+  matchState.opponent.health = Math.max(
+    0,
+    matchState.opponent.health - (onBeat ? 12 : 4),
+  );
+
+  if (matchState.opponent.health <= 0) {
+    gameState = GAME_STATES.GAME_OVER;
+  }
+}
+
+function drawButton(label, centerX, centerY, buttonWidth, buttonHeight, action, secondary) {
+  const left = centerX - buttonWidth / 2;
+  const top = centerY - buttonHeight / 2;
+  const hovered = pointerPosition.x >= left
+    && pointerPosition.x <= left + buttonWidth
+    && pointerPosition.y >= top
+    && pointerPosition.y <= top + buttonHeight;
+
+  context.save();
+  context.shadowColor = secondary ? colors.violet : colors.cyan;
+  context.shadowBlur = hovered ? 24 : 14;
+  context.fillStyle = secondary
+    ? "rgba(25, 23, 50, 0.96)"
+    : hovered
+      ? "rgba(29, 90, 112, 0.98)"
+      : "rgba(15, 54, 75, 0.96)";
+  context.strokeStyle = secondary ? colors.violet : colors.cyan;
+  context.lineWidth = hovered ? 2 : 1.5;
+  context.beginPath();
+  context.roundRect(left, top, buttonWidth, buttonHeight, 8);
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.white;
+  context.font = "800 12px system-ui, sans-serif";
+  context.letterSpacing = "2px";
+  context.fillText(label, centerX, centerY + 1);
+  context.letterSpacing = "0px";
+  context.restore();
+
+  uiButtons.push({
+    left,
+    top,
+    right: left + buttonWidth,
+    bottom: top + buttonHeight,
+    action,
+  });
+}
+
+function drawGameBanner(time) {
+  const centerX = width / 2;
+  const titleY = height * (height < 600 ? 0.34 : 0.31);
+  const remaining = Math.max(0, Math.ceil(roundDuration - matchState.elapsed));
+  const minutes = Math.floor(remaining / 60);
+  const seconds = String(remaining % 60).padStart(2, "0");
+
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.cyan;
+  context.font = "700 10px system-ui, sans-serif";
+  context.letterSpacing = "3px";
+  context.fillText(`ROUND 01  ·  ${minutes}:${seconds}`, centerX, titleY - 38);
+  context.letterSpacing = "0px";
+
+  const titleGradient = context.createLinearGradient(centerX - 160, 0, centerX + 160, 0);
+  titleGradient.addColorStop(0, colors.cyan);
+  titleGradient.addColorStop(0.5, colors.white);
+  titleGradient.addColorStop(1, colors.pink);
+  context.fillStyle = titleGradient;
+  context.shadowColor = colors.violet;
+  context.shadowBlur = 18;
+  context.font = `900 ${Math.min(width < 520 ? 32 : 44, width * 0.085)}px system-ui, sans-serif`;
+  context.fillText("DUEL IN PROGRESS", centerX, titleY);
+  context.shadowBlur = 0;
+
+  context.fillStyle = colors.muted;
+  context.font = "11px system-ui, sans-serif";
+  context.fillText("PRESS SPACE ON THE BEAT TO STRIKE", centerX, titleY + 34);
+
+  const pulse = 0.55 + (Math.sin(time * 0.006) + 1) * 0.2;
+  context.fillStyle = colors.cyan;
+  context.globalAlpha = pulse;
+  context.beginPath();
+  context.arc(centerX, titleY + 57, 2.5, 0, Math.PI * 2);
+  context.fill();
+  context.globalAlpha = 1;
+}
+
+function drawGameOverlay() {
+  context.fillStyle = "rgba(5, 7, 18, 0.74)";
+  context.fillRect(0, 0, width, height);
+
+  const panelWidth = Math.min(350, width * 0.88);
+  const panelHeight = 246;
+  const panelX = (width - panelWidth) / 2;
+  const panelY = (height - panelHeight) / 2;
+
+  context.save();
+  context.shadowColor = gameState === GAME_STATES.GAME_OVER ? colors.pink : colors.violet;
+  context.shadowBlur = 28;
+  context.fillStyle = "rgba(12, 16, 36, 0.97)";
+  context.strokeStyle = gameState === GAME_STATES.GAME_OVER ? `${colors.pink}a8` : `${colors.violet}a8`;
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.roundRect(panelX, panelY, panelWidth, panelHeight, 14);
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+
+  const centerX = width / 2;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = gameState === GAME_STATES.GAME_OVER ? colors.pink : colors.violet;
+  context.font = "900 27px system-ui, sans-serif";
+  context.letterSpacing = "3px";
+  context.fillText(
+    gameState === GAME_STATES.GAME_OVER ? "GAME OVER" : "PAUSED",
+    centerX,
+    panelY + 42,
+  );
+  context.letterSpacing = "0px";
+
+  context.fillStyle = colors.muted;
+  context.font = "12px system-ui, sans-serif";
+  if (gameState === GAME_STATES.GAME_OVER) {
+    const winner = matchState.player.health > matchState.opponent.health
+      || (matchState.player.health === matchState.opponent.health
+        && matchState.player.score >= matchState.opponent.score)
+      ? "PLAYER WINS"
+      : "OPPONENT WINS";
+    context.fillText(winner, centerX, panelY + 78);
+    context.font = "10px system-ui, sans-serif";
+    context.fillText(
+      `PLAYER ${matchState.player.score}  ·  OPPONENT ${matchState.opponent.score}`,
+      centerX,
+      panelY + 101,
+    );
+    drawButton("PLAY AGAIN", centerX, panelY + 151, Math.min(220, panelWidth - 40), 38, startGame, false);
+    drawButton("MAIN MENU", centerX, panelY + 201, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
+  } else {
+    context.fillText("The battle is on hold.", centerX, panelY + 81);
+    drawButton("RESUME", centerX, panelY + 137, Math.min(220, panelWidth - 40), 38, () => {
+      gameState = GAME_STATES.PLAYING;
+    }, false);
+    drawButton("MAIN MENU", centerX, panelY + 190, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
+  }
+
+  context.restore();
+}
+
+function drawGameFooter() {
+  const hints = {
+    [GAME_STATES.READY]: "ENTER TO START",
+    [GAME_STATES.PLAYING]: "SPACE  STRIKE  ·  P / ESC  PAUSE",
+    [GAME_STATES.PAUSED]: "P / ESC TO RESUME",
+    [GAME_STATES.GAME_OVER]: "ENTER TO PLAY AGAIN  ·  M FOR MENU",
+  };
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = "rgba(148, 165, 197, 0.85)";
+  context.font = "600 9px system-ui, sans-serif";
+  context.letterSpacing = "2px";
+  context.fillText(hints[gameState], width / 2, height * 0.91);
+  context.letterSpacing = "0px";
+}
+
 function drawHeader() {
   const padding = Math.max(22, Math.min(54, width * 0.055));
   const compact = width < 520;
@@ -525,11 +755,16 @@ function drawWelcome(time) {
 }
 
 function drawArena(time, delta) {
+  uiButtons = [];
   drawBackground(time);
   drawParticles(delta);
   drawHeader();
   drawHud(time);
-  drawWelcome(time);
+  if (gameState === GAME_STATES.READY) {
+    drawWelcome(time);
+  } else if (gameState === GAME_STATES.PLAYING) {
+    drawGameBanner(time);
+  }
 
   const platformRadius = Math.min(width * 0.105, height * 0.105, 76);
   const platformY = height * (height < 600 ? 0.68 : 0.72);
@@ -576,18 +811,27 @@ function drawArena(time, delta) {
     true,
   );
 
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.fillStyle = "rgba(148, 165, 197, 0.8)";
-  context.font = "600 9px system-ui, sans-serif";
-  context.letterSpacing = "2px";
-  context.fillText("SYNC  •  STRIKE  •  SURVIVE", width / 2, height * 0.91);
-  context.letterSpacing = "0px";
+  drawGameFooter();
+
+  if (gameState === GAME_STATES.READY) {
+    drawButton(
+      "START GAME",
+      width / 2,
+      height * 0.45,
+      Math.min(210, width * 0.62),
+      44,
+      startGame,
+      false,
+    );
+  } else if (gameState === GAME_STATES.PAUSED || gameState === GAME_STATES.GAME_OVER) {
+    drawGameOverlay();
+  }
 }
 
 function animate(time) {
   const delta = previousTime ? Math.min((time - previousTime) / 16.67, 3) : 1;
   previousTime = time;
+  advanceGame(delta / 60);
   drawArena(time, delta);
   window.requestAnimationFrame(animate);
 }
@@ -602,6 +846,76 @@ function resizeCanvas() {
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
 }
 
+function handleKeyDown(event) {
+  if (event.repeat) {
+    return;
+  }
+
+  const key = event.key.toLowerCase();
+  if (gameState === GAME_STATES.READY && key === "enter") {
+    startGame();
+  } else if (gameState === GAME_STATES.PLAYING && event.code === "Space") {
+    event.preventDefault();
+    registerPlayerHit();
+  } else if (
+    gameState === GAME_STATES.PLAYING
+    && (key === "p" || key === "escape")
+  ) {
+    gameState = GAME_STATES.PAUSED;
+  } else if (
+    gameState === GAME_STATES.PAUSED
+    && (key === "p" || key === "escape" || key === "enter")
+  ) {
+    gameState = GAME_STATES.PLAYING;
+  } else if (
+    gameState === GAME_STATES.GAME_OVER
+    && (key === "enter" || key === "r")
+  ) {
+    startGame();
+  } else if (gameState === GAME_STATES.GAME_OVER && key === "m") {
+    returnToMenu();
+  }
+}
+
+function handlePointerMove(event) {
+  const bounds = canvas.getBoundingClientRect();
+  pointerPosition = {
+    x: event.clientX - bounds.left,
+    y: event.clientY - bounds.top,
+  };
+  const overButton = uiButtons.some((button) => (
+    pointerPosition.x >= button.left
+    && pointerPosition.x <= button.right
+    && pointerPosition.y >= button.top
+    && pointerPosition.y <= button.bottom
+  ));
+  canvas.style.cursor = overButton ? "pointer" : "default";
+}
+
+function handlePointerUp(event) {
+  const bounds = canvas.getBoundingClientRect();
+  const x = event.clientX - bounds.left;
+  const y = event.clientY - bounds.top;
+  const button = uiButtons.find((item) => (
+    x >= item.left
+    && x <= item.right
+    && y >= item.top
+    && y <= item.bottom
+  ));
+
+  if (button) {
+    button.action();
+  }
+}
+
+window.addEventListener("keydown", handleKeyDown);
 window.addEventListener("resize", resizeCanvas);
+canvas.addEventListener("pointermove", handlePointerMove);
+canvas.addEventListener("pointerleave", () => {
+  pointerPosition = { x: -1, y: -1 };
+  canvas.style.cursor = "default";
+});
+canvas.addEventListener("pointerdown", () => canvas.focus());
+canvas.addEventListener("pointerup", handlePointerUp);
 resizeCanvas();
 window.requestAnimationFrame(animate);
