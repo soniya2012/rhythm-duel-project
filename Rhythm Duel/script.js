@@ -28,6 +28,7 @@ const LEVEL1_STAGE_DURATION = 15;
 const LEVEL2_START_BPM = 120;
 const LEVEL2_END_BPM = 165;
 const LEVEL2_STAGE_DURATION = 12;
+const LEVEL2_TEMPO_SWING = [0, 6, -3, 9];
 const attackPatternTemplates = [
   { steps: [1], type: "QUICK", damage: 6 },
   { steps: [2], type: "CHARGED", damage: 8 },
@@ -36,12 +37,12 @@ const attackPatternTemplates = [
   { steps: [1, 2, 3], type: "RUSH", damage: 3 },
 ];
 const level2AttackPatterns = [
-  { steps: [1, 3], lanes: [0, 0, 2, 2], type: "SWEEP", hazard: "sweep", damage: 5 },
-  { steps: [2], lanes: [1, 3, 1, 3], type: "PULSE", hazard: "pulse", damage: 8 },
-  { steps: [0, 2], lanes: [0, 2, 3, 1], type: "CROSS", hazard: "cross", damage: 5 },
-  { steps: [1, 2, 3], lanes: [2, 0, 3, 1], type: "RUSH", hazard: "sweep", damage: 3 },
-  { steps: [0, 1, 3], lanes: [3, 1, 0, 2], type: "SYNC", hazard: "pulse", damage: 4 },
-  { steps: [0, 1, 2, 3], lanes: [0, 2, 1, 3], type: "CROSS RUSH", hazard: "cross", damage: 3 },
+  { steps: [0, 2, 4, 6], lanes: [0, 1, 2, 3, 0, 1, 2, 3], type: "ALTERNATE", hazard: "sweep", damage: 4 },
+  { steps: [0, 3, 4, 7], lanes: [0, 1, 3, 2, 1, 0, 2, 3], type: "OFFBEAT SWEEP", hazard: "sweep", damage: 5 },
+  { steps: [1, 4, 6], lanes: [1, 3, 0, 2, 3, 1, 0, 2], type: "SYNCOPATION", hazard: "pulse", damage: 5 },
+  { steps: [0, 2, 3, 5, 6], lanes: [2, 0, 3, 1, 0, 2, 1, 3], type: "CROSS RHYTHM", hazard: "cross", damage: 4 },
+  { steps: [0, 1, 4, 5, 7], lanes: [3, 0, 2, 1, 0, 3, 1, 2], type: "BROKEN BEAT", hazard: "pulse", damage: 4 },
+  { steps: [0, 1, 3, 4, 6, 7], lanes: [0, 2, 1, 3, 2, 0, 3, 1], type: "RUSH SYNC", hazard: "cross", damage: 3 },
 ];
 const rhythmKeyMap = new Map([
   ["a", { lane: 0, label: "A / LEFT" }],
@@ -68,6 +69,8 @@ const matchState = {
   elapsed: 0,
   bpm: 120,
   beatPosition: 0,
+  beatTimes: [],
+  barBpms: [],
   levelStage: 1,
   performance: {
     attempts: 0,
@@ -620,6 +623,82 @@ function getAttackPattern(barIndex) {
   return matchState.attackPatterns.get(barIndex);
 }
 
+function buildLevel2BeatTimeline() {
+  const beatTimes = [0];
+  const barBpms = [];
+  let barStart = 0;
+  let barIndex = 0;
+
+  while (barStart <= roundDuration + 4) {
+    const progress = Math.min(1, barStart / roundDuration);
+    const rampBpm = LEVEL2_START_BPM
+      + (LEVEL2_END_BPM - LEVEL2_START_BPM) * progress;
+    const bpm = Math.max(
+      LEVEL2_START_BPM,
+      Math.min(MAX_BPM, Math.round(rampBpm + LEVEL2_TEMPO_SWING[barIndex % 4])),
+    );
+    const subdivisionLength = 30 / bpm;
+    barBpms.push(bpm);
+
+    for (let subdivision = 1; subdivision <= 8; subdivision += 1) {
+      beatTimes[barIndex * 8 + subdivision] = barStart + subdivision * subdivisionLength;
+    }
+
+    barStart += 4 * 60 / bpm;
+    barIndex += 1;
+  }
+
+  matchState.beatTimes = beatTimes;
+  matchState.barBpms = barBpms;
+}
+
+function getCurrentTick(time) {
+  if (currentLevel !== 2 || matchState.beatTimes.length < 2) {
+    return Math.floor(time * matchState.bpm / 60);
+  }
+
+  let low = 0;
+  let high = matchState.beatTimes.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (matchState.beatTimes[middle] <= time) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low;
+}
+
+function getTickTime(tickIndex) {
+  if (currentLevel === 2 && matchState.beatTimes[tickIndex] !== undefined) {
+    return matchState.beatTimes[tickIndex];
+  }
+  return tickIndex * 60 / matchState.bpm;
+}
+
+function getBeatPositionAtTime(time) {
+  if (currentLevel !== 2 || matchState.beatTimes.length < 2) {
+    return time * matchState.bpm / 60;
+  }
+
+  const tickIndex = getCurrentTick(time);
+  const tickStart = matchState.beatTimes[tickIndex];
+  const tickEnd = matchState.beatTimes[Math.min(tickIndex + 1, matchState.beatTimes.length - 1)];
+  const progress = tickEnd > tickStart
+    ? Math.max(0, Math.min(1, (time - tickStart) / (tickEnd - tickStart)))
+    : 0;
+  return (tickIndex + progress) / 2;
+}
+
+function getPatternStep(tickIndex) {
+  const subdivisionsPerBar = currentLevel === 2 ? 8 : 4;
+  return {
+    barIndex: Math.floor(tickIndex / subdivisionsPerBar),
+    stepInBar: tickIndex % subdivisionsPerBar,
+  };
+}
+
 function getPlayerPerformanceRate() {
   if (matchState.performance.attempts === 0) {
     return 0.5;
@@ -705,11 +784,17 @@ function getLevelProgress() {
   const bpm = Math.round(
     startBpm + (endBpm - startBpm) * progress,
   );
+  const activeBpm = isLevel2 && matchState.beatTimes.length
+    ? matchState.barBpms[Math.min(
+      Math.floor(getCurrentTick(matchState.elapsed) / 8),
+      matchState.barBpms.length - 1,
+    )]
+    : bpm;
   const stage = Math.min(
     4,
     Math.floor(matchState.elapsed / stageDuration) + 1,
   );
-  return { progress, bpm, stage };
+  return { progress, bpm: activeBpm, stage };
 }
 
 function resetMatch() {
@@ -733,6 +818,12 @@ function resetMatch() {
   matchState.lastPlayerStrike = null;
   matchState.lastDefense = null;
   matchState.lastCollision = null;
+  matchState.beatTimes = [];
+  matchState.barBpms = [];
+  if (currentLevel === 2) {
+    buildLevel2BeatTimeline();
+    matchState.bpm = matchState.barBpms[0];
+  }
   getAttackPattern(0);
   getAttackPattern(1);
 }
@@ -835,19 +926,24 @@ function advanceGame(deltaSeconds) {
     return;
   }
 
-  const previousBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
+  const previousBeat = currentLevel === 2
+    ? matchState.elapsed === 0
+      ? -1
+      : getCurrentTick(matchState.elapsed)
+    : Math.floor(matchState.elapsed * matchState.bpm / 60);
   matchState.elapsed += deltaSeconds;
   const progress = getLevelProgress();
   matchState.bpm = progress.bpm;
   matchState.levelStage = progress.stage;
-  const currentBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
+  const currentBeat = currentLevel === 2
+    ? getCurrentTick(matchState.elapsed)
+    : Math.floor(matchState.elapsed * matchState.bpm / 60);
   for (let beatIndex = previousBeat + 1; beatIndex <= currentBeat; beatIndex += 1) {
-    const barIndex = Math.floor(beatIndex / 4);
-    const beatInBar = beatIndex % 4;
+    const { barIndex, stepInBar } = getPatternStep(beatIndex);
     const pattern = getAttackPattern(barIndex);
 
-    if (pattern.steps.includes(beatInBar)) {
-      const attackTime = beatIndex * 60 / matchState.bpm;
+    if (pattern.steps.includes(stepInBar)) {
+      const attackTime = getTickTime(beatIndex);
       const defense = matchState.defendedBeats.get(beatIndex);
       matchState.defendedBeats.delete(beatIndex);
       matchState.pendingAttacks.push({
@@ -855,7 +951,7 @@ function advanceGame(deltaSeconds) {
         time: attackTime,
         type: pattern.type,
         hazard: pattern.hazard || null,
-        lane: currentLevel === 2 ? pattern.lanes[beatInBar] : null,
+        lane: currentLevel === 2 ? pattern.lanes[stepInBar] : null,
         damage: pattern.damage,
         defended: Boolean(defense),
         defenseGrade: defense ? defense.grade : null,
@@ -865,11 +961,12 @@ function advanceGame(deltaSeconds) {
       });
     }
 
-    if (beatInBar === 0) {
+    if (stepInBar === 0) {
       getAttackPattern(barIndex + 1);
     }
 
   }
+  matchState.beatPosition = getBeatPositionAtTime(matchState.elapsed);
 
   if (
     matchState.player.health <= 0
@@ -881,27 +978,28 @@ function advanceGame(deltaSeconds) {
 }
 
 function findNearestOpponentBeat(inputTime) {
-  const beatPosition = inputTime * matchState.bpm / 60;
-  const currentBeat = Math.floor(beatPosition);
-  const firstBeat = Math.max(1, currentBeat - 4);
+  const currentBeat = getCurrentTick(inputTime);
+  const firstBeat = currentLevel === 2
+    ? Math.max(0, currentBeat - 8)
+    : Math.max(1, currentBeat - 4);
+  const lastBeat = currentBeat + (currentLevel === 2 ? 16 : 8);
   let nearest = null;
 
-  for (let beatIndex = firstBeat; beatIndex <= currentBeat + 8; beatIndex += 1) {
-    const barIndex = Math.floor(beatIndex / 4);
-    const beatInBar = beatIndex % 4;
+  for (let beatIndex = firstBeat; beatIndex <= lastBeat; beatIndex += 1) {
+    const { barIndex, stepInBar } = getPatternStep(beatIndex);
     const pattern = getAttackPattern(barIndex);
-    if (!pattern.steps.includes(beatInBar)) {
+    if (!pattern.steps.includes(stepInBar)) {
       continue;
     }
 
-    const time = beatIndex * 60 / matchState.bpm;
+    const time = getTickTime(beatIndex);
     const offset = inputTime - time;
     if (!nearest || Math.abs(offset) < Math.abs(nearest.offset)) {
       nearest = {
         beatIndex,
         time,
         offset,
-        requiredLane: currentLevel === 2 ? pattern.lanes[beatInBar] : null,
+        requiredLane: currentLevel === 2 ? pattern.lanes[stepInBar] : null,
         hazard: pattern.hazard || null,
       };
     }
@@ -992,7 +1090,9 @@ function getBeatInfo(time) {
   const tutorialing = gameState === GAME_STATES.TUTORIAL;
   const bpm = previewing ? selectedBpm : tutorialing ? 80 : matchState.bpm;
   const seconds = previewing ? time / 1000 : tutorialing ? tutorialState.elapsed : matchState.elapsed;
-  const beatPosition = seconds * bpm / 60;
+  const beatPosition = !previewing && !tutorialing && currentLevel === 2
+    ? getBeatPositionAtTime(seconds)
+    : seconds * bpm / 60;
   const beatIndex = Math.floor(beatPosition);
   const phase = beatPosition - beatIndex;
 
@@ -1009,18 +1109,19 @@ function getNextAttackCue() {
     return null;
   }
 
-  const beatPosition = matchState.elapsed * matchState.bpm / 60;
-  const currentBeat = Math.floor(beatPosition);
-  for (let beatIndex = currentBeat + 1; beatIndex <= currentBeat + 8; beatIndex += 1) {
-    const barIndex = Math.floor(beatIndex / 4);
-    const beatInBar = beatIndex % 4;
+  const currentBeat = getCurrentTick(matchState.elapsed);
+  const lookahead = currentLevel === 2 ? 16 : 8;
+  for (let beatIndex = currentBeat + 1; beatIndex <= currentBeat + lookahead; beatIndex += 1) {
+    const { barIndex, stepInBar } = getPatternStep(beatIndex);
     const pattern = getAttackPattern(barIndex);
-    if (pattern.steps.includes(beatInBar)) {
+    if (pattern.steps.includes(stepInBar)) {
+      const attackTime = getTickTime(beatIndex);
       return {
         type: pattern.type,
         hazard: pattern.hazard || null,
-        lane: currentLevel === 2 ? pattern.lanes[beatInBar] : null,
-        beatsUntil: beatIndex - beatPosition,
+        lane: currentLevel === 2 ? pattern.lanes[stepInBar] : null,
+        syncopated: currentLevel === 2 && stepInBar % 2 === 1,
+        beatsUntil: Math.max(0, (attackTime - matchState.elapsed) * matchState.bpm / 60),
       };
     }
   }
@@ -1172,8 +1273,9 @@ function drawAttackCue(cue, footY, fighterSize, beatPulse) {
   const laneWarning = currentLevel === 2 && Number.isInteger(cue.lane)
     ? `  ·  ${laneNames[cue.lane]}`
     : "";
-  const label = `${cue.type}${laneWarning}  ·  ${beatsUntil}`;
-  const cueWidth = currentLevel === 2 ? 152 : 108;
+  const timingWarning = cue.syncopated ? "  ·  AND" : "";
+  const label = `${cue.type}${timingWarning}${laneWarning}  ·  ${beatsUntil}`;
+  const cueWidth = currentLevel === 2 ? 160 : 108;
 
   context.save();
   context.globalAlpha = pulse;
