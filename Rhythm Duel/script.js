@@ -10,6 +10,7 @@ const GAME_STATES = {
   PLAYING: "playing",
   PAUSED: "paused",
   GAME_OVER: "game over",
+  TUTORIAL: "tutorial",
 };
 
 const MIN_BPM = 60;
@@ -80,6 +81,44 @@ let gameState = GAME_STATES.READY;
 let uiButtons = [];
 let pointerPosition = { x: -1, y: -1 };
 let showHitboxes = false;
+const tutorialState = {
+  step: 0,
+  elapsed: 0,
+  hits: 0,
+  lastInput: null,
+  completed: false,
+};
+
+const tutorialSteps = [
+  {
+    title: "1 · FEEL THE BEAT",
+    instruction: "Press SPACE on each glowing beat",
+    detail: "Four beats: follow the bright pulse",
+    required: 4,
+    type: "space",
+  },
+  {
+    title: "2 · CHOOSE A LANE",
+    instruction: "Press A, S, W, D in order",
+    detail: "LEFT  ·  DOWN  ·  UP  ·  RIGHT",
+    required: 4,
+    type: "sequence",
+  },
+  {
+    title: "3 · MATCH THE RHYTHM",
+    instruction: "When the target lane glows, press that key",
+    detail: "Watch the highlighted lane",
+    required: 4,
+    type: "target",
+  },
+  {
+    title: "4 · PRACTICE A DUEL",
+    instruction: "Alternate LEFT and RIGHT on the beat",
+    detail: "A  ·  D  ·  A  ·  D",
+    required: 4,
+    type: "duel",
+  },
+];
 
 function drawBackground(time) {
   const background = context.createLinearGradient(0, 0, width, height);
@@ -529,6 +568,60 @@ function resetMatch() {
   getAttackPattern(1);
 }
 
+function startTutorial() {
+  tutorialState.step = 0;
+  tutorialState.elapsed = 0;
+  tutorialState.hits = 0;
+  tutorialState.lastInput = null;
+  tutorialState.completed = false;
+  gameState = GAME_STATES.TUTORIAL;
+}
+
+function finishTutorialStep() {
+  if (tutorialState.step < tutorialSteps.length - 1) {
+    tutorialState.step += 1;
+    tutorialState.hits = 0;
+  } else {
+    tutorialState.completed = true;
+  }
+  tutorialState.lastInput = null;
+}
+
+function registerTutorialHit(lane, label) {
+  if (gameState !== GAME_STATES.TUTORIAL || tutorialState.completed) {
+    return;
+  }
+
+  const step = tutorialSteps[tutorialState.step];
+  const sequence = [0, 1, 2, 3];
+  const duelSequence = [0, 3, 0, 3];
+  let correct = false;
+
+  if (step.type === "space") {
+    correct = lane === -1;
+  } else if (step.type === "sequence") {
+    correct = lane === sequence[tutorialState.hits % sequence.length];
+  } else if (step.type === "target") {
+    correct = lane === sequence[tutorialState.hits % sequence.length];
+  } else if (step.type === "duel") {
+    correct = lane === duelSequence[tutorialState.hits % duelSequence.length];
+  }
+
+  tutorialState.lastInput = {
+    lane,
+    label,
+    correct,
+    time: tutorialState.elapsed,
+  };
+
+  if (correct) {
+    tutorialState.hits += 1;
+    if (tutorialState.hits >= step.required) {
+      finishTutorialStep();
+    }
+  }
+}
+
 function startGame() {
   resetMatch();
   gameState = GAME_STATES.PLAYING;
@@ -552,6 +645,9 @@ function applyDamage(fighter, amount) {
 }
 
 function advanceGame(deltaSeconds) {
+  if (gameState === GAME_STATES.TUTORIAL && !tutorialState.completed) {
+    tutorialState.elapsed += deltaSeconds;
+  }
   if (gameState !== GAME_STATES.PLAYING) {
     return;
   }
@@ -689,8 +785,9 @@ function changeTempo(amount) {
 
 function getBeatInfo(time) {
   const previewing = gameState === GAME_STATES.READY;
-  const bpm = previewing ? selectedBpm : matchState.bpm;
-  const seconds = previewing ? time / 1000 : matchState.elapsed;
+  const tutorialing = gameState === GAME_STATES.TUTORIAL;
+  const bpm = previewing ? selectedBpm : tutorialing ? 80 : matchState.bpm;
+  const seconds = previewing ? time / 1000 : tutorialing ? tutorialState.elapsed : matchState.elapsed;
   const beatPosition = seconds * bpm / 60;
   const beatIndex = Math.floor(beatPosition);
   const phase = beatPosition - beatIndex;
@@ -1373,6 +1470,7 @@ function drawGameOverlay() {
 function drawGameFooter() {
   const hints = {
     [GAME_STATES.READY]: "ENTER TO START",
+    [GAME_STATES.TUTORIAL]: "FOLLOW THE TARGETS  ·  ESC TO EXIT",
     [GAME_STATES.PLAYING]: "A S W D / ARROWS  ·  SPACE  ·  P PAUSE",
     [GAME_STATES.PAUSED]: "P / ESC TO RESUME",
     [GAME_STATES.GAME_OVER]: "ENTER TO PLAY AGAIN  ·  M FOR MENU",
@@ -1463,6 +1561,138 @@ function drawWelcome(time) {
   context.stroke();
 }
 
+function drawTutorialPanel(beatInfo) {
+  const panelWidth = Math.min(520, width * 0.88);
+  const compact = width < 520;
+  const panelHeight = tutorialState.completed ? (compact ? 250 : 220) : (compact ? 210 : 190);
+  const panelX = (width - panelWidth) / 2;
+  const panelY = height * (compact ? 0.18 : 0.2);
+
+  context.save();
+  context.shadowColor = colors.cyan;
+  context.shadowBlur = 22;
+  context.fillStyle = "rgba(10, 15, 32, 0.94)";
+  context.strokeStyle = "rgba(86, 246, 255, 0.55)";
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.roundRect(panelX, panelY, panelWidth, panelHeight, 12);
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+
+  const centerX = width / 2;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+
+  context.fillStyle = colors.cyan;
+  context.font = "700 9px system-ui, sans-serif";
+  context.letterSpacing = "2px";
+  context.fillText("LEVEL 1  ·  BEGINNER TUTORIAL", centerX, panelY + 24);
+  context.letterSpacing = "0px";
+
+  if (tutorialState.completed) {
+    context.fillStyle = colors.cyan;
+    context.font = "900 26px system-ui, sans-serif";
+    context.fillText("TUTORIAL COMPLETE", centerX, panelY + 68);
+    context.fillStyle = colors.white;
+    context.font = "700 12px system-ui, sans-serif";
+    context.fillText("You are ready for the duel!", centerX, panelY + 105);
+
+    for (let index = 0; index < tutorialSteps.length; index += 1) {
+      const dotX = centerX - 42 + index * 28;
+      context.beginPath();
+      context.fillStyle = colors.cyan;
+      context.shadowColor = colors.cyan;
+      context.shadowBlur = 10;
+      context.arc(dotX, panelY + 142, 7, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.shadowBlur = 0;
+    drawButton(
+      "START LEVEL 1",
+      centerX,
+      panelY + 188,
+      Math.min(210, panelWidth - 40),
+      42,
+      startGame,
+      false,
+    );
+    context.restore();
+    return;
+  }
+
+  const step = tutorialSteps[tutorialState.step];
+  context.fillStyle = colors.white;
+  context.font = `900 ${compact ? 20 : 24}px system-ui, sans-serif`;
+  context.fillText(step.title, centerX, panelY + 58);
+  context.fillStyle = colors.muted;
+  context.font = `${compact ? 10 : 12}px system-ui, sans-serif`;
+  context.fillText(step.instruction, centerX, panelY + 88);
+  context.fillStyle = colors.cyan;
+  context.font = "700 9px system-ui, sans-serif";
+  context.fillText(step.detail, centerX, panelY + 112);
+
+  const progressY = panelY + 145;
+  for (let index = 0; index < step.required; index += 1) {
+    const dotX = centerX - 42 + index * 28;
+    const active = index < tutorialState.hits;
+    context.beginPath();
+    context.fillStyle = active ? colors.cyan : "rgba(148, 165, 197, 0.28)";
+    context.shadowColor = colors.cyan;
+    context.shadowBlur = active ? 12 : 0;
+    context.arc(dotX, progressY, 7, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.shadowBlur = 0;
+
+  context.fillStyle = colors.muted;
+  context.font = "700 8px system-ui, sans-serif";
+  context.fillText(
+    `STEP ${tutorialState.step + 1} OF ${tutorialSteps.length}  ·  ${tutorialState.hits}/${step.required} BEATS`,
+    centerX,
+    progressY + 28,
+  );
+
+  const laneLabels = ["A / LEFT", "S / DOWN", "W / UP", "D / RIGHT"];
+  const laneColors = [colors.cyan, "#8dffdc", colors.violet, colors.pink];
+  const tileWidth = compact ? 58 : 68;
+  const gap = 8;
+  const laneStart = centerX - (tileWidth * 4 + gap * 3) / 2;
+  const laneY = progressY + 52;
+  let targetLane = -1;
+  if (step.type === "sequence" || step.type === "target") {
+    targetLane = [0, 1, 2, 3][tutorialState.hits % 4];
+  } else if (step.type === "duel") {
+    targetLane = [0, 3, 0, 3][tutorialState.hits % 4];
+  }
+
+  laneLabels.forEach((label, lane) => {
+    const x = laneStart + lane * (tileWidth + gap);
+    const target = lane === targetLane;
+    const recent = tutorialState.lastInput?.lane === lane
+      && tutorialState.elapsed - tutorialState.lastInput.time < 0.35;
+    context.fillStyle = target
+      ? "rgba(86, 246, 255, 0.28)"
+      : recent && tutorialState.lastInput.correct
+        ? "rgba(86, 246, 255, 0.18)"
+        : "rgba(10, 15, 32, 0.9)";
+    context.strokeStyle = target ? colors.cyan : laneColors[lane];
+    context.lineWidth = target ? 2 : 1;
+    context.beginPath();
+    context.roundRect(x, laneY - 13, tileWidth, 26, 5);
+    context.fill();
+    context.stroke();
+    context.fillStyle = target ? colors.white : laneColors[lane];
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.font = "700 7px system-ui, sans-serif";
+    context.fillText(label, x + tileWidth / 2, laneY);
+  });
+
+  drawBeatIndicator(centerX, panelY + panelHeight - 22, beatInfo, compact);
+  context.restore();
+}
+
 function drawArena(time, delta) {
   uiButtons = [];
   const beatInfo = getBeatInfo(time);
@@ -1472,6 +1702,8 @@ function drawArena(time, delta) {
   drawHeader();
   if (gameState === GAME_STATES.READY) {
     drawWelcome(time);
+  } else if (gameState === GAME_STATES.TUTORIAL) {
+    drawTutorialPanel(beatInfo);
   } else if (gameState === GAME_STATES.PLAYING) {
     drawGameBanner(beatInfo);
   }
@@ -1564,6 +1796,15 @@ function drawArena(time, delta) {
       startGame,
       false,
     );
+    drawButton(
+      "LEVEL 1 TUTORIAL",
+      width / 2,
+      height * 0.68,
+      Math.min(210, width * 0.62),
+      38,
+      startTutorial,
+      true,
+    );
   } else if (gameState === GAME_STATES.PAUSED || gameState === GAME_STATES.GAME_OVER) {
     drawGameOverlay();
   }
@@ -1598,6 +1839,15 @@ function handleKeyDown(event) {
     showHitboxes = !showHitboxes;
   } else if (gameState === GAME_STATES.READY && key === "enter") {
     startGame();
+  } else if (gameState === GAME_STATES.TUTORIAL && key === "escape") {
+    returnToMenu();
+  } else if (gameState === GAME_STATES.TUTORIAL && rhythmKeyMap.has(key)) {
+    event.preventDefault();
+    const rhythmInput = rhythmKeyMap.get(key);
+    registerTutorialHit(rhythmInput.lane, rhythmInput.label);
+  } else if (gameState === GAME_STATES.TUTORIAL && event.code === "Space") {
+    event.preventDefault();
+    registerTutorialHit(-1, "SPACE");
   } else if (
     gameState === GAME_STATES.READY
     && (key === "arrowleft" || key === "arrowright")
