@@ -21,6 +21,9 @@ const PLAYER_REWARDS = {
   PERFECT: { damage: 12, points: 150 },
   GOOD: { damage: 7, points: 80 },
 };
+const LEVEL1_START_BPM = 90;
+const LEVEL1_END_BPM = 135;
+const LEVEL1_STAGE_DURATION = 15;
 const attackPatternTemplates = [
   { steps: [1], type: "QUICK", damage: 6 },
   { steps: [2], type: "CHARGED", damage: 8 },
@@ -52,6 +55,13 @@ const matchState = {
   opponent: { health: MAX_HEALTH, score: 0, color: colors.pink },
   elapsed: 0,
   bpm: 120,
+  beatPosition: 0,
+  levelStage: 1,
+  performance: {
+    attempts: 0,
+    successful: 0,
+    perfect: 0,
+  },
   attackPatterns: new Map(),
   pendingAttacks: [],
   playerProjectiles: [],
@@ -543,10 +553,47 @@ function drawHud(time, beatPulse) {
 
 function getAttackPattern(barIndex) {
   if (!matchState.attackPatterns.has(barIndex)) {
-    const index = Math.floor(Math.random() * attackPatternTemplates.length);
+    const stage = Math.max(1, matchState.levelStage);
+    const performanceRate = getPlayerPerformanceRate();
+    let challengeShift = 0;
+    if (matchState.performance.attempts >= 6) {
+      if (performanceRate >= 0.75) {
+        challengeShift = 1;
+      } else if (performanceRate < 0.45) {
+        challengeShift = -1;
+      }
+    }
+    const challengeLevel = Math.max(1, Math.min(4, stage + challengeShift));
+    const pools = [
+      [0, 2],
+      [0, 1, 2, 3],
+      [0, 1, 2, 3, 4],
+      [1, 2, 3, 4, 4],
+    ];
+    const pool = pools[challengeLevel - 1];
+    const index = pool[(barIndex + Math.floor(barIndex / 2)) % pool.length];
     matchState.attackPatterns.set(barIndex, attackPatternTemplates[index]);
   }
   return matchState.attackPatterns.get(barIndex);
+}
+
+function getPlayerPerformanceRate() {
+  if (matchState.performance.attempts === 0) {
+    return 0.5;
+  }
+  return matchState.performance.successful / matchState.performance.attempts;
+}
+
+function getLevel1Progress() {
+  const progress = Math.max(0, Math.min(1, matchState.elapsed / roundDuration));
+  const bpm = Math.round(
+    LEVEL1_START_BPM + (LEVEL1_END_BPM - LEVEL1_START_BPM) * progress,
+  );
+  const stage = Math.min(
+    4,
+    Math.floor(matchState.elapsed / LEVEL1_STAGE_DURATION) + 1,
+  );
+  return { progress, bpm, stage };
 }
 
 function resetMatch() {
@@ -555,7 +602,12 @@ function resetMatch() {
   matchState.opponent.health = MAX_HEALTH;
   matchState.opponent.score = 0;
   matchState.elapsed = 0;
-  matchState.bpm = selectedBpm;
+  matchState.bpm = LEVEL1_START_BPM;
+  matchState.beatPosition = 0;
+  matchState.levelStage = 1;
+  matchState.performance.attempts = 0;
+  matchState.performance.successful = 0;
+  matchState.performance.perfect = 0;
   matchState.attackPatterns.clear();
   matchState.pendingAttacks = [];
   matchState.playerProjectiles = [];
@@ -654,6 +706,9 @@ function advanceGame(deltaSeconds) {
 
   const previousBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
   matchState.elapsed += deltaSeconds;
+  const progress = getLevel1Progress();
+  matchState.bpm = progress.bpm;
+  matchState.levelStage = progress.stage;
   const currentBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
   for (let beatIndex = previousBeat + 1; beatIndex <= currentBeat; beatIndex += 1) {
     const barIndex = Math.floor(beatIndex / 4);
@@ -721,6 +776,7 @@ function registerPlayerHit(lane, label) {
     return;
   }
 
+  matchState.performance.attempts += 1;
   matchState.lastDefense = null;
   matchState.lastPlayerStrike = null;
   const nearestBeat = findNearestOpponentBeat(matchState.elapsed);
@@ -744,6 +800,10 @@ function registerPlayerHit(lane, label) {
   const damage = reward ? reward.damage : 0;
 
   if (successful && nearestBeat) {
+    matchState.performance.successful += 1;
+    if (grade === "PERFECT") {
+      matchState.performance.perfect += 1;
+    }
     if (pendingAttack) {
       pendingAttack.defended = true;
       pendingAttack.defenseGrade = grade;
@@ -1374,6 +1434,14 @@ function drawGameBanner(beatInfo) {
   const remaining = Math.max(0, Math.ceil(roundDuration - matchState.elapsed));
   const minutes = Math.floor(remaining / 60);
   const seconds = String(remaining % 60).padStart(2, "0");
+  const performanceRate = getPlayerPerformanceRate();
+  const adaptiveLabel = matchState.performance.attempts >= 6
+    ? performanceRate >= 0.75
+      ? "CHALLENGE UP"
+      : performanceRate < 0.45
+        ? "SUPPORT MODE"
+        : "STEADY MODE"
+    : "LEARNING";
 
   context.textAlign = "center";
   context.textBaseline = "middle";
@@ -1381,7 +1449,7 @@ function drawGameBanner(beatInfo) {
   context.font = "700 10px system-ui, sans-serif";
   context.letterSpacing = "3px";
   context.fillText(
-    `ROUND 01  ·  ${minutes}:${seconds}  ·  ${beatInfo.bpm} BPM`,
+    `LEVEL 1  ·  STAGE ${matchState.levelStage}/4  ·  ${minutes}:${seconds}  ·  ${beatInfo.bpm} BPM`,
     centerX,
     titleY - 38,
   );
@@ -1400,7 +1468,11 @@ function drawGameBanner(beatInfo) {
 
   context.fillStyle = colors.muted;
   context.font = "11px system-ui, sans-serif";
-  context.fillText("A/S/W/D OR ARROWS  ·  MATCH OPPONENT BEATS", centerX, titleY + 34);
+  context.fillText(
+    `A/S/W/D OR ARROWS  ·  ${adaptiveLabel}  ·  ${matchState.performance.successful}/${matchState.performance.attempts} HITS`,
+    centerX,
+    titleY + 34,
+  );
 
   drawBeatIndicator(centerX, titleY + 59, beatInfo, width < 520);
 }
