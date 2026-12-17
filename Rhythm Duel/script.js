@@ -790,16 +790,32 @@ function finalizeLevel() {
     }
   }
 
+  const scoreBonus = currentLevel === 2 && victory
+    ? {
+      accuracy: Math.round(performanceRate * 1000),
+      perfect: matchState.performance.perfect * 50,
+      health: Math.round(matchState.player.health * 10),
+      clear: 1500,
+    }
+    : null;
+  const bonusTotal = scoreBonus
+    ? scoreBonus.accuracy + scoreBonus.perfect + scoreBonus.health + scoreBonus.clear
+    : 0;
+  const baseScore = matchState.player.score;
+
   matchState.levelResult = {
     victory,
     rating,
-    score: matchState.player.score,
+    score: baseScore + bonusTotal,
+    baseScore,
+    scoreBonus,
     accuracy: Math.round(performanceRate * 100),
     perfect: matchState.performance.perfect,
     successful: matchState.performance.successful,
     attempts: matchState.performance.attempts,
     playerHealth: Math.round(matchState.player.health),
     opponentHealth: Math.round(matchState.opponent.health),
+    completedAt: performance.now(),
   };
   if (victory && currentLevel === 1) {
     levelProgress.level1Complete = true;
@@ -1910,7 +1926,71 @@ function drawGameBanner(beatInfo) {
   drawBeatIndicator(centerX, titleY + 59, beatInfo, width < 520);
 }
 
-function drawLevelCompleteOverlay() {
+function drawLevelVictoryAnimation(time) {
+  const result = matchState.levelResult;
+  if (!result) {
+    return;
+  }
+
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const age = Math.max(0, (time - result.completedAt) / 1000);
+  const burst = Math.min(1, age / 1.4);
+  const maxRadius = Math.max(width, height) * 0.62;
+
+  context.save();
+  if (age < 1.8) {
+    context.globalAlpha = (1 - age / 1.8) * 0.38;
+    context.strokeStyle = colors.cyan;
+    context.shadowColor = colors.cyan;
+    context.shadowBlur = 18;
+    context.lineWidth = 2;
+    for (let ray = 0; ray < 20; ray += 1) {
+      const angle = ray * Math.PI * 2 / 20;
+      const innerRadius = 26 + burst * 24;
+      const outerRadius = innerRadius + burst * maxRadius * (0.32 + (ray % 4) * 0.09);
+      context.beginPath();
+      context.moveTo(
+        centerX + Math.cos(angle) * innerRadius,
+        centerY + Math.sin(angle) * innerRadius,
+      );
+      context.lineTo(
+        centerX + Math.cos(angle) * outerRadius,
+        centerY + Math.sin(angle) * outerRadius,
+      );
+      context.stroke();
+    }
+
+    for (let ring = 0; ring < 2; ring += 1) {
+      const ringAge = Math.max(0, age - ring * 0.16);
+      const radius = 24 + Math.min(1, ringAge / 1.35) * maxRadius * 0.48;
+      context.globalAlpha = Math.max(0, 1 - ringAge / 1.35) * 0.5;
+      context.lineWidth = 2 + (1 - Math.min(1, ringAge / 1.35)) * 3;
+      context.beginPath();
+      context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+      context.stroke();
+    }
+  }
+
+  for (let spark = 0; spark < 28; spark += 1) {
+    const phase = (age * 0.3 + spark / 28) % 1;
+    const angle = spark * 2.399 + age * 0.18;
+    const radius = 42 + phase * maxRadius * 0.62;
+    const x = centerX + Math.cos(angle) * radius;
+    const y = centerY + Math.sin(angle) * radius * 0.72;
+    const twinkle = 0.55 + (Math.sin(time * 0.006 + spark * 1.7) + 1) * 0.22;
+    context.globalAlpha = (1 - phase) * twinkle * 0.72;
+    context.fillStyle = spark % 3 === 0 ? colors.white : spark % 2 === 0 ? colors.cyan : colors.violet;
+    context.shadowColor = context.fillStyle;
+    context.shadowBlur = 8;
+    context.beginPath();
+    context.arc(x, y, 1.5 + twinkle * 1.8, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.restore();
+}
+
+function drawLevelCompleteOverlay(time) {
   const result = matchState.levelResult;
   if (!result) {
     return;
@@ -1918,10 +1998,15 @@ function drawLevelCompleteOverlay() {
 
   context.fillStyle = "rgba(5, 7, 18, 0.78)";
   context.fillRect(0, 0, width, height);
+  if (result.victory) {
+    drawLevelVictoryAnimation(time);
+  }
 
   const compact = width < 520;
   const panelWidth = Math.min(compact ? 390 : 520, width * 0.88);
-  const panelHeight = compact ? 330 : 310;
+  const panelHeight = currentLevel === 2
+    ? compact ? 370 : 350
+    : compact ? 330 : 310;
   const panelX = (width - panelWidth) / 2;
   const panelY = (height - panelHeight) / 2;
   const centerX = width / 2;
@@ -1940,17 +2025,28 @@ function drawLevelCompleteOverlay() {
   context.textAlign = "center";
   context.textBaseline = "middle";
 
-  context.fillStyle = colors.cyan;
+  const ratingColor = result.rating === "S"
+    ? colors.cyan
+    : result.rating === "A"
+      ? "#8dffdc"
+      : result.rating === "B"
+        ? colors.violet
+        : colors.pink;
+  context.fillStyle = ratingColor;
   context.font = "700 9px system-ui, sans-serif";
   context.letterSpacing = "3px";
-  context.fillText(`LEVEL ${currentLevel}  ·  STAGE 4 COMPLETE`, centerX, panelY + 32);
+  context.fillText(
+    currentLevel === 2 ? "LEVEL 2  ·  RHYTHM MASTERED" : "LEVEL 1  ·  STAGE 4 COMPLETE",
+    centerX,
+    panelY + 32,
+  );
   context.letterSpacing = "0px";
   context.fillStyle = colors.white;
   context.font = `900 ${compact ? 24 : 30}px system-ui, sans-serif`;
   context.fillText("VICTORY!", centerX, panelY + 72);
 
-  context.fillStyle = colors.cyan;
-  context.shadowColor = colors.cyan;
+  context.fillStyle = ratingColor;
+  context.shadowColor = ratingColor;
   context.shadowBlur = 18;
   context.font = "900 54px ui-monospace, SFMono-Regular, Consolas, monospace";
   context.fillText(result.rating, centerX, panelY + 128);
@@ -1976,8 +2072,26 @@ function drawLevelCompleteOverlay() {
     context.fillText(label, x, summaryY + 20);
   });
 
+  if (currentLevel === 2 && result.scoreBonus) {
+    const { accuracy, perfect, health, clear } = result.scoreBonus;
+    context.fillStyle = colors.muted;
+    context.font = "700 7px system-ui, sans-serif";
+    context.fillText(
+      `BASE ${result.baseScore}  +  ACC ${accuracy}  +  PERFECT ${perfect}  +  HP ${health}  +  CLEAR ${clear}`,
+      centerX,
+      panelY + 242,
+    );
+    context.fillStyle = colors.cyan;
+    context.font = "700 8px system-ui, sans-serif";
+    context.fillText(
+      levelProgress.level2Complete ? "LEVEL 2 COMPLETE  ·  PROGRESSION SAVED" : "LEVEL 2 CLEARED",
+      centerX,
+      panelY + 263,
+    );
+  }
+
   drawButton(
-    "PLAY AGAIN",
+    currentLevel === 2 ? "REPLAY LEVEL 2" : "PLAY AGAIN",
     centerX - (compact ? 80 : 105),
     panelY + panelHeight - 48,
     compact ? 150 : 190,
@@ -2445,7 +2559,7 @@ function drawArena(time, delta) {
   } else if (gameState === GAME_STATES.PAUSED || gameState === GAME_STATES.GAME_OVER) {
     drawGameOverlay();
   } else if (gameState === GAME_STATES.LEVEL_COMPLETE) {
-    drawLevelCompleteOverlay();
+    drawLevelCompleteOverlay(time);
   }
 }
 
