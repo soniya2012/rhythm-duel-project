@@ -15,6 +15,13 @@ const GAME_STATES = {
 const MIN_BPM = 60;
 const MAX_BPM = 180;
 const BPM_STEP = 5;
+const attackPatternTemplates = [
+  { steps: [1], type: "QUICK", damage: 6 },
+  { steps: [2], type: "CHARGED", damage: 8 },
+  { steps: [1, 3], type: "DOUBLE", damage: 4 },
+  { steps: [2, 3], type: "DOUBLE", damage: 4 },
+  { steps: [1, 2, 3], type: "RUSH", damage: 3 },
+];
 
 const colors = {
   cyan: "#56f6ff",
@@ -29,7 +36,8 @@ const matchState = {
   opponent: { health: 100, score: 0, color: colors.pink },
   elapsed: 0,
   bpm: 120,
-  nextOpponentAttack: 2,
+  attackPatterns: new Map(),
+  lastAttack: null,
 };
 
 let selectedBpm = 120;
@@ -471,6 +479,14 @@ function drawHud(time, beatPulse) {
   context.shadowBlur = 0;
 }
 
+function getAttackPattern(barIndex) {
+  if (!matchState.attackPatterns.has(barIndex)) {
+    const index = Math.floor(Math.random() * attackPatternTemplates.length);
+    matchState.attackPatterns.set(barIndex, attackPatternTemplates[index]);
+  }
+  return matchState.attackPatterns.get(barIndex);
+}
+
 function resetMatch() {
   matchState.player.health = 100;
   matchState.player.score = 0;
@@ -478,7 +494,10 @@ function resetMatch() {
   matchState.opponent.score = 0;
   matchState.elapsed = 0;
   matchState.bpm = selectedBpm;
-  matchState.nextOpponentAttack = (60 / matchState.bpm) * 4;
+  matchState.attackPatterns.clear();
+  matchState.lastAttack = null;
+  getAttackPattern(0);
+  getAttackPattern(1);
 }
 
 function startGame() {
@@ -496,11 +515,31 @@ function advanceGame(deltaSeconds) {
     return;
   }
 
+  const previousBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
   matchState.elapsed += deltaSeconds;
-  while (matchState.elapsed >= matchState.nextOpponentAttack) {
-    matchState.nextOpponentAttack += (60 / matchState.bpm) * 4;
-    matchState.player.health = Math.max(0, matchState.player.health - 7);
-    matchState.opponent.score += 75;
+  const currentBeat = Math.floor(matchState.elapsed * matchState.bpm / 60);
+  for (let beatIndex = previousBeat + 1; beatIndex <= currentBeat; beatIndex += 1) {
+    const barIndex = Math.floor(beatIndex / 4);
+    const beatInBar = beatIndex % 4;
+    const pattern = getAttackPattern(barIndex);
+
+    if (pattern.steps.includes(beatInBar)) {
+      matchState.player.health = Math.max(0, matchState.player.health - pattern.damage);
+      matchState.opponent.score += 75;
+      matchState.lastAttack = {
+        time: beatIndex * 60 / matchState.bpm,
+        type: pattern.type,
+      };
+    }
+
+    if (beatInBar === 0) {
+      getAttackPattern(barIndex + 1);
+    }
+
+    if (matchState.player.health <= 0) {
+      gameState = GAME_STATES.GAME_OVER;
+      break;
+    }
   }
 
   if (
@@ -549,6 +588,98 @@ function getBeatInfo(time) {
     phase,
     pulse: Math.pow(1 - phase, 3),
   };
+}
+
+function getNextAttackCue() {
+  if (gameState !== GAME_STATES.PLAYING) {
+    return null;
+  }
+
+  const beatPosition = matchState.elapsed * matchState.bpm / 60;
+  const currentBeat = Math.floor(beatPosition);
+  for (let beatIndex = currentBeat + 1; beatIndex <= currentBeat + 8; beatIndex += 1) {
+    const barIndex = Math.floor(beatIndex / 4);
+    const beatInBar = beatIndex % 4;
+    const pattern = getAttackPattern(barIndex);
+    if (pattern.steps.includes(beatInBar)) {
+      return {
+        type: pattern.type,
+        beatsUntil: beatIndex - beatPosition,
+      };
+    }
+  }
+
+  return null;
+}
+
+function drawAttackCue(cue, footY, fighterSize, beatPulse) {
+  if (!cue) {
+    return;
+  }
+
+  const x = width * 0.75;
+  const tagY = footY - fighterSize - 35;
+  const cueY = tagY - 26;
+  const urgency = Math.max(0, 1 - (cue.beatsUntil - 1) / 3);
+  const pulse = 0.65 + urgency * 0.2 + beatPulse * 0.15;
+  const beatsUntil = Math.ceil(cue.beatsUntil);
+  const label = `${cue.type}  ·  ${beatsUntil} ${beatsUntil === 1 ? "BEAT" : "BEATS"}`;
+
+  context.save();
+  context.globalAlpha = pulse;
+  context.shadowColor = colors.pink;
+  context.shadowBlur = 8 + urgency * 12;
+  context.fillStyle = "rgba(45, 12, 42, 0.9)";
+  context.strokeStyle = colors.pink;
+  context.lineWidth = 1;
+  context.beginPath();
+  context.roundRect(x - 54, cueY - 9, 108, 18, 5);
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+  context.fillStyle = "#ffe4fa";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.font = "700 7px system-ui, sans-serif";
+  context.letterSpacing = "0.5px";
+  context.fillText(label, x, cueY);
+  context.restore();
+}
+
+function drawOpponentStrike(footY, fighterSize) {
+  if (gameState !== GAME_STATES.PLAYING || !matchState.lastAttack) {
+    return;
+  }
+
+  const age = matchState.elapsed - matchState.lastAttack.time;
+  const duration = 0.28;
+  if (age < 0 || age > duration) {
+    return;
+  }
+
+  const progress = age / duration;
+  const startX = width * 0.75 - fighterSize * 0.12;
+  const targetX = width * 0.25 + fighterSize * 0.12;
+  const orbX = startX + (targetX - startX) * progress;
+  const y = footY - fighterSize * 0.67;
+  const strikeColor = matchState.lastAttack.type === "CHARGED" ? "#ffb36b" : colors.pink;
+
+  context.save();
+  context.globalAlpha = 1 - progress * 0.35;
+  context.strokeStyle = strikeColor;
+  context.lineWidth = matchState.lastAttack.type === "RUSH" ? 3 : 5;
+  context.lineCap = "round";
+  context.shadowColor = strikeColor;
+  context.shadowBlur = 18;
+  context.beginPath();
+  context.moveTo(startX, y);
+  context.lineTo(orbX, y);
+  context.stroke();
+  context.fillStyle = "#fff1fb";
+  context.beginPath();
+  context.arc(orbX, y, matchState.lastAttack.type === "CHARGED" ? 7 : 5, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
 }
 
 function drawButton(label, centerX, centerY, buttonWidth, buttonHeight, action, secondary) {
@@ -866,6 +997,7 @@ function drawWelcome(time) {
 function drawArena(time, delta) {
   uiButtons = [];
   const beatInfo = getBeatInfo(time);
+  const attackCue = getNextAttackCue();
   drawBackground(time);
   drawParticles(delta);
   drawHeader();
@@ -924,6 +1056,8 @@ function drawArena(time, delta) {
     beatInfo.pulse,
   );
 
+  drawAttackCue(attackCue, fighterFootY, fighterSize, beatInfo.pulse);
+  drawOpponentStrike(fighterFootY, fighterSize);
   drawGameFooter();
 
   if (gameState === GAME_STATES.READY) {
