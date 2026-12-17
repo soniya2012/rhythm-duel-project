@@ -12,6 +12,10 @@ const GAME_STATES = {
   GAME_OVER: "game over",
 };
 
+const MIN_BPM = 60;
+const MAX_BPM = 180;
+const BPM_STEP = 5;
+
 const colors = {
   cyan: "#56f6ff",
   violet: "#b06cff",
@@ -24,9 +28,11 @@ const matchState = {
   player: { health: 100, score: 0, color: colors.cyan },
   opponent: { health: 100, score: 0, color: colors.pink },
   elapsed: 0,
-  nextOpponentAttack: 2.4,
+  bpm: 120,
+  nextOpponentAttack: 2,
 };
 
+let selectedBpm = 120;
 const roundDuration = 60;
 const particles = Array.from({ length: 72 }, () => ({
   x: Math.random(),
@@ -137,8 +143,8 @@ function drawParticles(delta) {
   }
 }
 
-function drawPlatform(x, y, radius, color, label, title, time, index) {
-  const pulse = 1 + Math.sin(time * 0.0025 + index * 1.8) * 0.045;
+function drawPlatform(x, y, radius, color, label, title, time, index, beatPulse) {
+  const pulse = 1 + Math.sin(time * 0.0025 + index * 1.8) * 0.025 + beatPulse * 0.035;
   const size = radius * pulse;
 
   context.save();
@@ -202,9 +208,9 @@ function drawLimb(points, color, thickness) {
   context.shadowBlur = 0;
 }
 
-function drawFighter(x, footY, size, color, accent, facing, time, isOpponent) {
+function drawFighter(x, footY, size, color, accent, facing, time, isOpponent, beatPulse) {
   const scale = size / 124;
-  const bob = Math.sin(time * 0.003 + (isOpponent ? 1.8 : 0)) * 3;
+  const bob = Math.sin(time * 0.003 + (isOpponent ? 1.8 : 0)) * 2 + beatPulse * 3;
   const name = isOpponent ? "OPPONENT" : "PLAYER 01";
   const tagWidth = Math.min(108, width * 0.3);
   const tagY = footY - size - 35;
@@ -342,7 +348,7 @@ function drawFighter(x, footY, size, color, accent, facing, time, isOpponent) {
   context.restore();
 }
 
-function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight) {
+function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight, beatPulse) {
   const panelHeight = 64;
   const pad = 10;
   const healthColor = fighter.health <= 30 ? colors.pink : fighter.color;
@@ -350,11 +356,11 @@ function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight) {
   const barX = x + 32;
   const barY = y + 40;
   const barHeight = 7;
-  const scorePulse = 0.78 + (Math.sin(time * 0.004) + 1) * 0.11;
+  const scorePulse = 0.76 + (Math.sin(time * 0.004) + 1) * 0.08 + beatPulse * 0.16;
 
   context.save();
   context.shadowColor = fighter.color;
-  context.shadowBlur = 14;
+  context.shadowBlur = 14 + beatPulse * 9;
   context.fillStyle = "rgba(10, 15, 32, 0.88)";
   context.strokeStyle = `${fighter.color}8a`;
   context.lineWidth = 1;
@@ -428,7 +434,7 @@ function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight) {
   context.restore();
 }
 
-function drawHud(time) {
+function drawHud(time, beatPulse) {
   const padding = Math.max(14, Math.min(24, width * 0.04));
   const panelWidth = Math.min(290, (width - padding * 2 - 20) / 2);
   const panelY = 76;
@@ -442,6 +448,7 @@ function drawHud(time) {
     matchState.player,
     time,
     false,
+    beatPulse,
   );
   drawHudPanel(
     rightX,
@@ -451,6 +458,7 @@ function drawHud(time) {
     matchState.opponent,
     time,
     true,
+    beatPulse,
   );
 
   context.textAlign = "center";
@@ -469,7 +477,8 @@ function resetMatch() {
   matchState.opponent.health = 100;
   matchState.opponent.score = 0;
   matchState.elapsed = 0;
-  matchState.nextOpponentAttack = 2.4;
+  matchState.bpm = selectedBpm;
+  matchState.nextOpponentAttack = (60 / matchState.bpm) * 4;
 }
 
 function startGame() {
@@ -489,7 +498,7 @@ function advanceGame(deltaSeconds) {
 
   matchState.elapsed += deltaSeconds;
   while (matchState.elapsed >= matchState.nextOpponentAttack) {
-    matchState.nextOpponentAttack += 2.4;
+    matchState.nextOpponentAttack += (60 / matchState.bpm) * 4;
     matchState.player.health = Math.max(0, matchState.player.health - 7);
     matchState.opponent.score += 75;
   }
@@ -508,9 +517,9 @@ function registerPlayerHit() {
     return;
   }
 
-  const beatLength = 0.8;
-  const beatPhase = matchState.elapsed % beatLength;
-  const onBeat = Math.min(beatPhase, beatLength - beatPhase) < 0.16;
+  const beatLength = 60 / matchState.bpm;
+  const beatPhase = (matchState.elapsed / beatLength) % 1;
+  const onBeat = Math.min(beatPhase, 1 - beatPhase) * beatLength < 0.12;
   matchState.player.score += onBeat ? 100 : 25;
   matchState.opponent.health = Math.max(
     0,
@@ -520,6 +529,26 @@ function registerPlayerHit() {
   if (matchState.opponent.health <= 0) {
     gameState = GAME_STATES.GAME_OVER;
   }
+}
+
+function changeTempo(amount) {
+  selectedBpm = Math.max(MIN_BPM, Math.min(MAX_BPM, selectedBpm + amount));
+}
+
+function getBeatInfo(time) {
+  const previewing = gameState === GAME_STATES.READY;
+  const bpm = previewing ? selectedBpm : matchState.bpm;
+  const seconds = previewing ? time / 1000 : matchState.elapsed;
+  const beatPosition = seconds * bpm / 60;
+  const beatIndex = Math.floor(beatPosition);
+  const phase = beatPosition - beatIndex;
+
+  return {
+    bpm,
+    beat: beatIndex % 4,
+    phase,
+    pulse: Math.pow(1 - phase, 3),
+  };
 }
 
 function drawButton(label, centerX, centerY, buttonWidth, buttonHeight, action, secondary) {
@@ -563,7 +592,89 @@ function drawButton(label, centerX, centerY, buttonWidth, buttonHeight, action, 
   });
 }
 
-function drawGameBanner(time) {
+function drawBeatIndicator(centerX, y, beatInfo, compact) {
+  context.save();
+  if (compact) {
+    for (let beat = 0; beat < 4; beat += 1) {
+      const active = beat === beatInfo.beat;
+      const beatColor = beat === 0 ? colors.pink : colors.cyan;
+      context.beginPath();
+      context.fillStyle = active ? beatColor : "rgba(148, 165, 197, 0.3)";
+      context.shadowColor = beatColor;
+      context.shadowBlur = active ? 8 + beatInfo.pulse * 14 : 0;
+      context.arc(centerX - 18 + beat * 12, y, active ? 3 + beatInfo.pulse : 2, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.restore();
+    return;
+  }
+
+  context.textBaseline = "middle";
+  context.textAlign = "right";
+  context.fillStyle = colors.muted;
+  context.font = "700 8px system-ui, sans-serif";
+  context.letterSpacing = "1px";
+  context.fillText("BEAT", centerX - 43, y);
+
+  for (let beat = 0; beat < 4; beat += 1) {
+    const active = beat === beatInfo.beat;
+    const radius = active ? 4 + beatInfo.pulse * 2 : 3;
+    const beatColor = beat === 0 ? colors.pink : colors.cyan;
+    context.beginPath();
+    context.fillStyle = active ? beatColor : "rgba(148, 165, 197, 0.3)";
+    context.shadowColor = beatColor;
+    context.shadowBlur = active ? 8 + beatInfo.pulse * 14 : 0;
+    context.arc(centerX - 21 + beat * 14, y, radius, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  context.shadowBlur = 0;
+  context.textAlign = "left";
+  context.fillStyle = colors.muted;
+  context.font = "600 8px system-ui, sans-serif";
+  context.letterSpacing = "0px";
+  context.fillText(`${String(beatInfo.beat + 1).padStart(2, "0")} / 04`, centerX + 43, y);
+  context.restore();
+}
+
+function drawTempoSelector(beatInfo) {
+  const centerX = width / 2;
+  const centerY = height * 0.55;
+  const compact = width < 520;
+  const panelWidth = compact ? 64 : Math.min(210, width * 0.7);
+  const panelHeight = compact ? 52 : 46;
+
+  context.save();
+  context.fillStyle = "rgba(10, 15, 32, 0.84)";
+  context.strokeStyle = "rgba(86, 246, 255, 0.38)";
+  context.lineWidth = 1;
+  context.beginPath();
+  context.roundRect(centerX - panelWidth / 2, centerY - panelHeight / 2, panelWidth, panelHeight, 8);
+  context.fill();
+  context.stroke();
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.muted;
+  context.font = "700 7px system-ui, sans-serif";
+  context.letterSpacing = "2px";
+  context.fillText(compact ? "BPM" : "TEMPO", centerX, centerY - (compact ? 12 : 9));
+  context.fillStyle = colors.white;
+  context.font = `800 ${compact ? 11 : 14}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+  context.letterSpacing = "1px";
+  context.fillText(compact ? String(selectedBpm) : `${selectedBpm} BPM`, centerX, centerY + (compact ? 1 : 9));
+  context.restore();
+
+  if (compact) {
+    drawButton("-", centerX - 15, centerY + 17, 20, 18, () => changeTempo(-BPM_STEP), true);
+    drawButton("+", centerX + 15, centerY + 17, 20, 18, () => changeTempo(BPM_STEP), true);
+  } else {
+    drawButton("-", centerX - 73, centerY, 32, 30, () => changeTempo(-BPM_STEP), true);
+    drawButton("+", centerX + 73, centerY, 32, 30, () => changeTempo(BPM_STEP), true);
+  }
+  drawBeatIndicator(centerX, centerY + 39, beatInfo, compact);
+}
+
+function drawGameBanner(beatInfo) {
   const centerX = width / 2;
   const titleY = height * (height < 600 ? 0.34 : 0.31);
   const remaining = Math.max(0, Math.ceil(roundDuration - matchState.elapsed));
@@ -575,7 +686,11 @@ function drawGameBanner(time) {
   context.fillStyle = colors.cyan;
   context.font = "700 10px system-ui, sans-serif";
   context.letterSpacing = "3px";
-  context.fillText(`ROUND 01  ·  ${minutes}:${seconds}`, centerX, titleY - 38);
+  context.fillText(
+    `ROUND 01  ·  ${minutes}:${seconds}  ·  ${beatInfo.bpm} BPM`,
+    centerX,
+    titleY - 38,
+  );
   context.letterSpacing = "0px";
 
   const titleGradient = context.createLinearGradient(centerX - 160, 0, centerX + 160, 0);
@@ -593,13 +708,7 @@ function drawGameBanner(time) {
   context.font = "11px system-ui, sans-serif";
   context.fillText("PRESS SPACE ON THE BEAT TO STRIKE", centerX, titleY + 34);
 
-  const pulse = 0.55 + (Math.sin(time * 0.006) + 1) * 0.2;
-  context.fillStyle = colors.cyan;
-  context.globalAlpha = pulse;
-  context.beginPath();
-  context.arc(centerX, titleY + 57, 2.5, 0, Math.PI * 2);
-  context.fill();
-  context.globalAlpha = 1;
+  drawBeatIndicator(centerX, titleY + 59, beatInfo, width < 520);
 }
 
 function drawGameOverlay() {
@@ -756,14 +865,15 @@ function drawWelcome(time) {
 
 function drawArena(time, delta) {
   uiButtons = [];
+  const beatInfo = getBeatInfo(time);
   drawBackground(time);
   drawParticles(delta);
   drawHeader();
-  drawHud(time);
+  drawHud(time, beatInfo.pulse);
   if (gameState === GAME_STATES.READY) {
     drawWelcome(time);
   } else if (gameState === GAME_STATES.PLAYING) {
-    drawGameBanner(time);
+    drawGameBanner(beatInfo);
   }
 
   const platformRadius = Math.min(width * 0.105, height * 0.105, 76);
@@ -785,6 +895,7 @@ function drawArena(time, delta) {
       platform.title,
       time,
       index,
+      beatInfo.pulse,
     );
   });
 
@@ -799,6 +910,7 @@ function drawArena(time, delta) {
     1,
     time,
     false,
+    beatInfo.pulse,
   );
   drawFighter(
     width * 0.75,
@@ -809,11 +921,13 @@ function drawArena(time, delta) {
     -1,
     time,
     true,
+    beatInfo.pulse,
   );
 
   drawGameFooter();
 
   if (gameState === GAME_STATES.READY) {
+    drawTempoSelector(beatInfo);
     drawButton(
       "START GAME",
       width / 2,
@@ -829,9 +943,10 @@ function drawArena(time, delta) {
 }
 
 function animate(time) {
-  const delta = previousTime ? Math.min((time - previousTime) / 16.67, 3) : 1;
+  const elapsedMs = previousTime ? Math.max(0, time - previousTime) : 0;
+  const delta = previousTime ? Math.min(elapsedMs / 16.67, 3) : 1;
   previousTime = time;
-  advanceGame(delta / 60);
+  advanceGame(elapsedMs / 1000);
   drawArena(time, delta);
   window.requestAnimationFrame(animate);
 }
@@ -854,6 +969,12 @@ function handleKeyDown(event) {
   const key = event.key.toLowerCase();
   if (gameState === GAME_STATES.READY && key === "enter") {
     startGame();
+  } else if (
+    gameState === GAME_STATES.READY
+    && (key === "arrowleft" || key === "arrowright")
+  ) {
+    event.preventDefault();
+    changeTempo(key === "arrowright" ? BPM_STEP : -BPM_STEP);
   } else if (gameState === GAME_STATES.PLAYING && event.code === "Space") {
     event.preventDefault();
     registerPlayerHit();
@@ -910,6 +1031,12 @@ function handlePointerUp(event) {
 
 window.addEventListener("keydown", handleKeyDown);
 window.addEventListener("resize", resizeCanvas);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && gameState === GAME_STATES.PLAYING) {
+    gameState = GAME_STATES.PAUSED;
+  }
+  previousTime = 0;
+});
 canvas.addEventListener("pointermove", handlePointerMove);
 canvas.addEventListener("pointerleave", () => {
   pointerPosition = { x: -1, y: -1 };
