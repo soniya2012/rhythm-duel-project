@@ -104,6 +104,11 @@ let height = 0;
 let pixelRatio = 1;
 let previousTime = 0;
 let gameState = GAME_STATES.READY;
+let stateTransition = {
+  from: GAME_STATES.READY,
+  to: GAME_STATES.READY,
+  startedAt: 0,
+};
 let uiButtons = [];
 let pointerPosition = { x: -1, y: -1 };
 let showHitboxes = false;
@@ -164,6 +169,50 @@ const tutorialSteps = [
     type: "duel",
   },
 ];
+
+function setGameState(nextState) {
+  if (gameState === nextState) {
+    return;
+  }
+  stateTransition = {
+    from: gameState,
+    to: nextState,
+    startedAt: performance.now(),
+  };
+  gameState = nextState;
+}
+
+function getStateTransitionProgress(time) {
+  const progress = (time - stateTransition.startedAt) / 240;
+  const clamped = Math.max(0, Math.min(1, progress));
+  return clamped * clamped * (3 - 2 * clamped);
+}
+
+function drawStateTransition(time) {
+  if (stateTransition.from !== GAME_STATES.PAUSED || stateTransition.to !== GAME_STATES.PLAYING) {
+    return;
+  }
+
+  const progress = getStateTransitionProgress(time);
+  if (progress >= 1) {
+    return;
+  }
+
+  context.save();
+  context.globalAlpha = (1 - progress) * 0.72;
+  context.fillStyle = "rgba(5, 7, 18, 0.9)";
+  context.fillRect(0, 0, width, height);
+  context.globalAlpha = 1 - progress;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.cyan;
+  context.shadowColor = colors.cyan;
+  context.shadowBlur = 18;
+  context.font = "800 10px system-ui, sans-serif";
+  context.letterSpacing = "3px";
+  context.fillText("RESUMING", width / 2, height / 2);
+  context.restore();
+}
 
 function drawBackground(time) {
   const background = context.createLinearGradient(0, 0, width, height);
@@ -826,7 +875,7 @@ function finalizeLevel() {
   if (victory) {
     saveLevelProgress();
   }
-  gameState = victory ? GAME_STATES.LEVEL_COMPLETE : GAME_STATES.GAME_OVER;
+  setGameState(victory ? GAME_STATES.LEVEL_COMPLETE : GAME_STATES.GAME_OVER);
 }
 
 function getLevelProgress() {
@@ -888,7 +937,7 @@ function startTutorial() {
   tutorialState.hits = 0;
   tutorialState.lastInput = null;
   tutorialState.completed = false;
-  gameState = GAME_STATES.TUTORIAL;
+  setGameState(GAME_STATES.TUTORIAL);
 }
 
 function finishTutorialStep() {
@@ -939,7 +988,7 @@ function registerTutorialHit(lane, label) {
 function startGame() {
   currentLevel = 1;
   resetMatch();
-  gameState = GAME_STATES.PLAYING;
+  setGameState(GAME_STATES.PLAYING);
 }
 
 function startLevel(level) {
@@ -948,7 +997,7 @@ function startLevel(level) {
   }
   currentLevel = level;
   resetMatch();
-  gameState = GAME_STATES.PLAYING;
+  setGameState(GAME_STATES.PLAYING);
 }
 
 function startCurrentLevel() {
@@ -957,7 +1006,7 @@ function startCurrentLevel() {
 
 function returnToMenu() {
   resetMatch();
-  gameState = GAME_STATES.READY;
+  setGameState(GAME_STATES.READY);
 }
 
 function getTimingWindows() {
@@ -2113,9 +2162,16 @@ function drawLevelCompleteOverlay(time) {
   context.restore();
 }
 
-function drawGameOverlay() {
+function drawGameOverlay(time) {
+  const isPaused = gameState === GAME_STATES.PAUSED;
+  const transitionProgress = isPaused ? getStateTransitionProgress(time) : 1;
+  const panelScale = isPaused ? 0.96 + transitionProgress * 0.04 : 1;
+
+  context.save();
+  context.globalAlpha = isPaused ? transitionProgress : 1;
   context.fillStyle = "rgba(5, 7, 18, 0.74)";
   context.fillRect(0, 0, width, height);
+  context.restore();
 
   const panelWidth = Math.min(350, width * 0.88);
   const panelHeight = 246;
@@ -2123,6 +2179,12 @@ function drawGameOverlay() {
   const panelY = (height - panelHeight) / 2;
 
   context.save();
+  context.globalAlpha = transitionProgress;
+  if (isPaused) {
+    context.translate(width / 2, height / 2);
+    context.scale(panelScale, panelScale);
+    context.translate(-width / 2, -height / 2);
+  }
   context.shadowColor = gameState === GAME_STATES.GAME_OVER ? colors.pink : colors.violet;
   context.shadowBlur = 28;
   context.fillStyle = "rgba(12, 16, 36, 0.97)";
@@ -2165,11 +2227,24 @@ function drawGameOverlay() {
     drawButton("PLAY AGAIN", centerX, panelY + 151, Math.min(220, panelWidth - 40), 38, startGame, false);
     drawButton("MAIN MENU", centerX, panelY + 201, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
   } else {
-    context.fillText("The battle is on hold.", centerX, panelY + 81);
-    drawButton("RESUME", centerX, panelY + 137, Math.min(220, panelWidth - 40), 38, () => {
-      gameState = GAME_STATES.PLAYING;
+    context.fillStyle = colors.cyan;
+    context.font = "700 9px system-ui, sans-serif";
+    context.letterSpacing = "1px";
+    context.fillText(
+      `LEVEL ${currentLevel}  ·  STAGE ${matchState.levelStage}/4  ·  ${matchState.bpm} BPM`,
+      centerX,
+      panelY + 78,
+    );
+    context.letterSpacing = "0px";
+    context.fillStyle = colors.muted;
+    context.font = "11px system-ui, sans-serif";
+    context.fillText("Your rhythm is frozen. Take a breath.", centerX, panelY + 101);
+    context.font = "700 8px system-ui, sans-serif";
+    context.fillText("P  /  ESC  /  ENTER TO RESUME", centerX, panelY + 122);
+    drawButton("RESUME", centerX, panelY + 158, Math.min(220, panelWidth - 40), 38, () => {
+      setGameState(GAME_STATES.PLAYING);
     }, false);
-    drawButton("MAIN MENU", centerX, panelY + 190, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
+    drawButton("MAIN MENU", centerX, panelY + 207, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
   }
 
   context.restore();
@@ -2180,7 +2255,7 @@ function drawGameFooter() {
     [GAME_STATES.READY]: "SELECT A LEVEL  ·  ENTER STARTS LEVEL 1",
     [GAME_STATES.TUTORIAL]: "FOLLOW THE TARGETS  ·  ESC TO EXIT",
     [GAME_STATES.PLAYING]: "A S W D / ARROWS  ·  SPACE  ·  P PAUSE",
-    [GAME_STATES.PAUSED]: "P / ESC TO RESUME",
+    [GAME_STATES.PAUSED]: "P / ESC / ENTER TO RESUME",
     [GAME_STATES.GAME_OVER]: "ENTER TO PLAY AGAIN  ·  M FOR MENU",
     [GAME_STATES.LEVEL_COMPLETE]: "ENTER TO REPLAY LEVEL  ·  M FOR MENU",
   };
@@ -2454,10 +2529,11 @@ function drawLevelSelection() {
 
 function drawArena(time, delta) {
   uiButtons = [];
+  const sceneTime = gameState === GAME_STATES.PAUSED ? stateTransition.startedAt : time;
   const beatInfo = getBeatInfo(time);
   const attackCue = getNextAttackCue();
-  drawBackground(time);
-  drawParticles(delta);
+  drawBackground(sceneTime);
+  drawParticles(gameState === GAME_STATES.PAUSED ? 0 : delta);
   drawHeader();
   if (gameState === GAME_STATES.READY) {
     drawWelcome(time);
@@ -2484,7 +2560,7 @@ function drawArena(time, delta) {
       platform.color,
       platform.label,
       platform.title,
-      time,
+      sceneTime,
       index,
       beatInfo.pulse,
     );
@@ -2497,7 +2573,7 @@ function drawArena(time, delta) {
     width * 0.25,
     fighterFootY,
     fighterSize,
-    time,
+    sceneTime,
     false,
     beatInfo.pulse,
   );
@@ -2505,12 +2581,12 @@ function drawArena(time, delta) {
     width * 0.75,
     fighterFootY,
     fighterSize,
-    time,
+    sceneTime,
     true,
     beatInfo.pulse,
   );
   processBattleCollisions(playerHitbox, opponentHitbox);
-  drawHud(time, beatInfo.pulse);
+  drawHud(sceneTime, beatInfo.pulse);
 
   drawFighter(
     width * 0.25,
@@ -2519,7 +2595,7 @@ function drawArena(time, delta) {
     colors.cyan,
     "#8dffdc",
     1,
-    time,
+    sceneTime,
     false,
     beatInfo.pulse,
   );
@@ -2530,7 +2606,7 @@ function drawArena(time, delta) {
     colors.pink,
     colors.violet,
     -1,
-    time,
+    sceneTime,
     true,
     beatInfo.pulse,
   );
@@ -2557,10 +2633,11 @@ function drawArena(time, delta) {
       true,
     );
   } else if (gameState === GAME_STATES.PAUSED || gameState === GAME_STATES.GAME_OVER) {
-    drawGameOverlay();
+    drawGameOverlay(time);
   } else if (gameState === GAME_STATES.LEVEL_COMPLETE) {
     drawLevelCompleteOverlay(time);
   }
+  drawStateTransition(time);
 }
 
 function animate(time) {
@@ -2618,12 +2695,14 @@ function handleKeyDown(event) {
     gameState === GAME_STATES.PLAYING
     && (key === "p" || key === "escape")
   ) {
-    gameState = GAME_STATES.PAUSED;
+    event.preventDefault();
+    setGameState(GAME_STATES.PAUSED);
   } else if (
     gameState === GAME_STATES.PAUSED
     && (key === "p" || key === "escape" || key === "enter")
   ) {
-    gameState = GAME_STATES.PLAYING;
+    event.preventDefault();
+    setGameState(GAME_STATES.PLAYING);
   } else if (
     (gameState === GAME_STATES.GAME_OVER || gameState === GAME_STATES.LEVEL_COMPLETE)
     && (key === "enter" || key === "r")
@@ -2672,7 +2751,7 @@ window.addEventListener("keydown", handleKeyDown);
 window.addEventListener("resize", resizeCanvas);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && gameState === GAME_STATES.PLAYING) {
-    gameState = GAME_STATES.PAUSED;
+    setGameState(GAME_STATES.PAUSED);
   }
   previousTime = 0;
 });
