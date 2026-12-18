@@ -190,6 +190,34 @@ try {
   console.error("Unable to load the Rhythm Duel high score.", error);
 }
 
+const playerProfile = {
+  name: "PLAYER 01",
+  gamesPlayed: 0,
+  highestScore: highScore,
+  totalWins: 0,
+};
+let profileOpen = false;
+let profileEditing = false;
+let profileDraft = "";
+try {
+  const savedProfile = JSON.parse(localStorage.getItem("rhythm-duel-profile") || "{}");
+  if (typeof savedProfile.name === "string" && savedProfile.name.trim()) {
+    playerProfile.name = savedProfile.name.trim().slice(0, 16);
+  }
+  if (Number.isSafeInteger(savedProfile.gamesPlayed) && savedProfile.gamesPlayed >= 0) {
+    playerProfile.gamesPlayed = savedProfile.gamesPlayed;
+  }
+  if (Number.isSafeInteger(savedProfile.totalWins) && savedProfile.totalWins >= 0) {
+    playerProfile.totalWins = savedProfile.totalWins;
+  }
+  if (Number.isSafeInteger(savedProfile.highestScore) && savedProfile.highestScore >= 0) {
+    highScore = Math.max(highScore, savedProfile.highestScore);
+  }
+  playerProfile.highestScore = highScore;
+} catch (error) {
+  console.error("Unable to load the Rhythm Duel player profile.", error);
+}
+
 const tutorialState = {
   step: 0,
   elapsed: 0,
@@ -1168,16 +1196,37 @@ function saveLevelProgress() {
 }
 
 function updateHighScore(score) {
-  if (score <= highScore) {
+  if (score <= playerProfile.highestScore) {
     return;
   }
 
   highScore = score;
+  playerProfile.highestScore = score;
+  savePlayerProfile();
+}
+
+function savePlayerProfile() {
   try {
     localStorage.setItem("rhythm-duel-high-score", String(highScore));
+    localStorage.setItem("rhythm-duel-profile", JSON.stringify(playerProfile));
   } catch (error) {
-    console.error("Unable to save the Rhythm Duel high score.", error);
+    console.error("Unable to save the Rhythm Duel player profile.", error);
   }
+}
+
+function saveProfileName() {
+  const name = profileDraft.trim().slice(0, 16);
+  if (name) {
+    playerProfile.name = name;
+    savePlayerProfile();
+  }
+  profileDraft = "";
+  profileEditing = false;
+}
+
+function recordGameStarted() {
+  playerProfile.gamesPlayed += 1;
+  savePlayerProfile();
 }
 
 function finalizeLevel() {
@@ -1254,6 +1303,8 @@ function finalizeLevel() {
     levelProgress.level2Complete = true;
   }
   if (victory) {
+    playerProfile.totalWins += 1;
+    savePlayerProfile();
     saveLevelProgress();
   }
   if (!victory) {
@@ -1393,6 +1444,7 @@ function startGame() {
 
 function restartCurrentLevel(transitionLabel) {
   ensureAudioContext();
+  recordGameStarted();
   resetMatch();
   previousTime = 0;
   if (currentLevel === 1) {
@@ -2947,6 +2999,19 @@ function drawHeader() {
     audioMuted || !audioAvailable,
   );
   drawButton("+", controlsLeft + 120, 34, 24, 24, () => adjustAudioVolume(0.1), true);
+  if (gameState === GAME_STATES.READY && !profileOpen && !compact) {
+    drawButton(
+      "PROFILE",
+      width / 2,
+      34,
+      88,
+      24,
+      () => {
+        profileOpen = true;
+      },
+      true,
+    );
+  }
 
   context.strokeStyle = "rgba(148, 165, 197, 0.16)";
   context.beginPath();
@@ -3236,6 +3301,160 @@ function drawLevelSelection() {
     centerY + 102,
   );
   context.restore();
+
+  if (compact && !profileOpen) {
+    drawButton(
+      "PLAYER PROFILE",
+      width / 2,
+      centerY + 126,
+      Math.min(170, width * 0.55),
+      26,
+      () => {
+        profileOpen = true;
+      },
+      true,
+    );
+  }
+}
+
+function drawProfileOverlay(time) {
+  const compact = width < 520;
+  const panelWidth = Math.min(440, width * 0.9);
+  const panelHeight = Math.min(compact ? 310 : 330, height - 24);
+  const panelX = (width - panelWidth) / 2;
+  const panelY = (height - panelHeight) / 2;
+  const centerX = width / 2;
+
+  uiButtons = [];
+  context.save();
+  context.fillStyle = "rgba(4, 7, 18, 0.78)";
+  context.fillRect(0, 0, width, height);
+  context.shadowColor = colors.violet;
+  context.shadowBlur = 28;
+  context.fillStyle = "rgba(12, 16, 36, 0.98)";
+  context.strokeStyle = `${colors.cyan}9c`;
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.roundRect(panelX, panelY, panelWidth, panelHeight, 14);
+  context.fill();
+  context.stroke();
+  context.shadowBlur = 0;
+
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.cyan;
+  context.font = "800 9px system-ui, sans-serif";
+  context.letterSpacing = "3px";
+  context.fillText("PLAYER PROFILE", centerX, panelY + 31);
+  context.letterSpacing = "0px";
+
+  const nameBoxX = panelX + 18;
+  const nameBoxY = panelY + 53;
+  const nameBoxWidth = panelWidth - 36;
+  context.fillStyle = "rgba(86, 246, 255, 0.07)";
+  context.strokeStyle = profileEditing ? colors.cyan : "rgba(176, 108, 255, 0.55)";
+  context.lineWidth = profileEditing ? 1.5 : 1;
+  context.beginPath();
+  context.roundRect(nameBoxX, nameBoxY, nameBoxWidth, 56, 8);
+  context.fill();
+  context.stroke();
+  context.fillStyle = colors.muted;
+  context.font = "700 7px system-ui, sans-serif";
+  context.fillText("RHYTHM DUELIST", centerX, nameBoxY + 15);
+  const visibleName = profileEditing ? profileDraft : playerProfile.name;
+  const cursor = profileEditing && Math.floor(time / 450) % 2 === 0 ? "|" : "";
+  context.fillStyle = colors.white;
+  context.shadowColor = colors.cyan;
+  context.shadowBlur = 10;
+  context.font = `900 ${compact ? 17 : 20}px system-ui, sans-serif`;
+  context.fillText(`${visibleName || " "} ${cursor}`, centerX, nameBoxY + 38);
+  context.shadowBlur = 0;
+
+  const stats = [
+    { label: "GAMES PLAYED", value: playerProfile.gamesPlayed.toLocaleString(), color: colors.cyan },
+    { label: "HIGH SCORE", value: playerProfile.highestScore.toLocaleString(), color: colors.violet },
+    { label: "TOTAL WINS", value: playerProfile.totalWins.toLocaleString(), color: colors.pink },
+  ];
+  const statsY = panelY + 125;
+  const gap = 7;
+  const cardWidth = (panelWidth - 36 - gap * 2) / 3;
+  stats.forEach((stat, index) => {
+    const x = panelX + 18 + index * (cardWidth + gap);
+    context.fillStyle = "rgba(255, 255, 255, 0.04)";
+    context.strokeStyle = `${stat.color}66`;
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(x, statsY, cardWidth, 68, 7);
+    context.fill();
+    context.stroke();
+    context.fillStyle = colors.muted;
+    context.font = `700 ${compact ? 5.5 : 6.5}px system-ui, sans-serif`;
+    context.fillText(stat.label, x + cardWidth / 2, statsY + 20);
+    context.fillStyle = stat.color;
+    context.shadowColor = stat.color;
+    context.shadowBlur = 8;
+    context.font = `900 ${Math.min(16, cardWidth / Math.max(stat.value.length * 0.62, 1))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+    context.fillText(stat.value, x + cardWidth / 2, statsY + 45);
+    context.shadowBlur = 0;
+  });
+
+  const buttonWidth = Math.min(170, (panelWidth - 42) / 2);
+  const buttonY = panelY + panelHeight - 38;
+  const buttonOffset = buttonWidth / 2 + 6;
+  if (profileEditing) {
+    context.fillStyle = colors.muted;
+    context.font = "700 7px system-ui, sans-serif";
+    context.fillText("TYPE A NAME  ·  ENTER TO SAVE  ·  ESC TO CANCEL", centerX, panelY + 211);
+    drawButton(
+      "SAVE NAME",
+      centerX - buttonOffset,
+      buttonY,
+      buttonWidth,
+      36,
+      saveProfileName,
+      false,
+    );
+    drawButton(
+      "CANCEL",
+      centerX + buttonOffset,
+      buttonY,
+      buttonWidth,
+      36,
+      () => {
+        profileEditing = false;
+        profileDraft = "";
+      },
+      true,
+    );
+  } else {
+    context.fillStyle = colors.muted;
+    context.font = "700 8px system-ui, sans-serif";
+    context.fillText("YOUR PROGRESS IS SAVED ON THIS DEVICE", centerX, panelY + 211);
+    drawButton(
+      "EDIT NAME",
+      centerX - buttonOffset,
+      buttonY,
+      buttonWidth,
+      36,
+      () => {
+        profileDraft = playerProfile.name;
+        profileEditing = true;
+      },
+      false,
+    );
+    drawButton(
+      "CLOSE",
+      centerX + buttonOffset,
+      buttonY,
+      buttonWidth,
+      36,
+      () => {
+        profileOpen = false;
+      },
+      true,
+    );
+  }
+  context.restore();
 }
 
 function drawArena(time, delta) {
@@ -3341,7 +3560,7 @@ function drawArena(time, delta) {
     drawLevelSelection();
     const tutorialButtonY = Math.min(
       height - 24,
-      Math.max(height * 0.68, height * (height < 600 ? 0.43 : 0.42) + 134),
+      Math.max(height * 0.68, height * (height < 600 ? 0.43 : 0.42) + 168),
     );
     drawButton(
       "LEVEL 1 TUTORIAL",
@@ -3356,6 +3575,9 @@ function drawArena(time, delta) {
     drawGameOverlay(time);
   } else if (gameState === GAME_STATES.LEVEL_COMPLETE) {
     drawLevelCompleteOverlay(time);
+  }
+  if (profileOpen) {
+    drawProfileOverlay(time);
   }
   drawStateTransition(time);
 }
@@ -3385,6 +3607,29 @@ function handleKeyDown(event) {
   }
 
   const key = event.key.toLowerCase();
+  if (profileOpen) {
+    if (profileEditing) {
+      if (key === "enter") {
+        event.preventDefault();
+        playButtonSound();
+        saveProfileName();
+      } else if (key === "escape") {
+        event.preventDefault();
+        profileDraft = "";
+        profileEditing = false;
+      } else if (key === "backspace") {
+        event.preventDefault();
+        profileDraft = Array.from(profileDraft).slice(0, -1).join("");
+      } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        profileDraft = Array.from(profileDraft + event.key).slice(0, 16).join("");
+      }
+    } else if (key === "escape") {
+      profileOpen = false;
+    }
+    return;
+  }
+
   if (key === "v") {
     toggleAudioMute();
   } else if (key === "-" || key === "_" || key === "[") {
