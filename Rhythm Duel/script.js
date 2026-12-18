@@ -29,6 +29,29 @@ const LEVEL2_START_BPM = 120;
 const LEVEL2_END_BPM = 165;
 const LEVEL2_STAGE_DURATION = 12;
 const LEVEL2_TEMPO_SWING = [0, 6, -3, 9];
+const DIFFICULTY_PROFILES = {
+  easy: {
+    label: "EASY",
+    tempoMultiplier: 0.85,
+    timingMultiplier: 1.25,
+    scoreMultiplier: 0.8,
+    attackDamageMultiplier: 0.85,
+  },
+  medium: {
+    label: "MEDIUM",
+    tempoMultiplier: 1,
+    timingMultiplier: 1,
+    scoreMultiplier: 1,
+    attackDamageMultiplier: 1,
+  },
+  hard: {
+    label: "HARD",
+    tempoMultiplier: 1.12,
+    timingMultiplier: 0.8,
+    scoreMultiplier: 1.5,
+    attackDamageMultiplier: 1.15,
+  },
+};
 const attackPatternTemplates = [
   { steps: [1], type: "QUICK", damage: 6 },
   { steps: [2], type: "CHARGED", damage: 8 },
@@ -93,6 +116,7 @@ const matchState = {
 };
 
 let selectedBpm = 120;
+let selectedDifficulty = "medium";
 const roundDuration = 60;
 const particles = Array.from({ length: 72 }, () => ({
   x: Math.random(),
@@ -894,12 +918,36 @@ function getAttackPattern(barIndex) {
       ? level2Pools[challengeLevel - 1]
       : pools[challengeLevel - 1];
     const index = pool[(barIndex + Math.floor(barIndex / 2)) % pool.length];
-    matchState.attackPatterns.set(
-      barIndex,
-      currentLevel === 2 ? level2AttackPatterns[index] : attackPatternTemplates[index],
-    );
+    const template = currentLevel === 2
+      ? level2AttackPatterns[index]
+      : attackPatternTemplates[index];
+    const profile = getDifficultyProfile();
+    const subdivisions = currentLevel === 2 ? 8 : 4;
+    let steps = [...template.steps];
+
+    if (selectedDifficulty === "easy") {
+      steps = steps.slice(0, 1);
+    } else if (selectedDifficulty === "hard" && steps.length < subdivisions) {
+      for (let offset = 0; offset < subdivisions; offset += 1) {
+        const extraStep = (barIndex + offset) % subdivisions;
+        if (!steps.includes(extraStep)) {
+          steps.push(extraStep);
+          break;
+        }
+      }
+    }
+
+    matchState.attackPatterns.set(barIndex, {
+      ...template,
+      steps: steps.sort((left, right) => left - right),
+      damage: Math.max(1, Math.round(template.damage * profile.attackDamageMultiplier)),
+    });
   }
   return matchState.attackPatterns.get(barIndex);
+}
+
+function getDifficultyProfile() {
+  return DIFFICULTY_PROFILES[selectedDifficulty];
 }
 
 function buildLevel2BeatTimeline(startBarIndex) {
@@ -910,14 +958,15 @@ function buildLevel2BeatTimeline(startBarIndex) {
 
   while (barStart <= roundDuration + 4) {
     const progress = Math.min(1, barStart / roundDuration);
+    const tempoMultiplier = getDifficultyProfile().tempoMultiplier;
     const rampBpm = LEVEL2_START_BPM
       + (LEVEL2_END_BPM - LEVEL2_START_BPM) * progress;
     const bpm = Math.max(
-      LEVEL2_START_BPM,
+      Math.round(LEVEL2_START_BPM * tempoMultiplier),
       Math.min(
         MAX_BPM,
         Math.round(
-          rampBpm
+          rampBpm * tempoMultiplier
           + LEVEL2_TEMPO_SWING[barIndex % 4]
           + getLevel2DifficultyShift() * 5,
         ),
@@ -1054,10 +1103,10 @@ function finalizeLevel() {
 
   const scoreBonus = currentLevel === 2 && victory
     ? {
-      accuracy: Math.round(performanceRate * 1000),
-      perfect: matchState.performance.perfect * 50,
-      health: Math.round(matchState.player.health * 10),
-      clear: 1500,
+      accuracy: Math.round(performanceRate * 1000 * getDifficultyProfile().scoreMultiplier),
+      perfect: Math.round(matchState.performance.perfect * 50 * getDifficultyProfile().scoreMultiplier),
+      health: Math.round(matchState.player.health * 10 * getDifficultyProfile().scoreMultiplier),
+      clear: Math.round(1500 * getDifficultyProfile().scoreMultiplier),
     }
     : null;
   const bonusTotal = scoreBonus
@@ -1068,6 +1117,7 @@ function finalizeLevel() {
   matchState.levelResult = {
     victory,
     rating,
+    difficulty: selectedDifficulty,
     score: baseScore + bonusTotal,
     baseScore,
     scoreBonus,
@@ -1097,8 +1147,15 @@ function getLevelProgress() {
   const startBpm = isLevel2 ? LEVEL2_START_BPM : LEVEL1_START_BPM;
   const endBpm = isLevel2 ? LEVEL2_END_BPM : LEVEL1_END_BPM;
   const stageDuration = isLevel2 ? LEVEL2_STAGE_DURATION : LEVEL1_STAGE_DURATION;
-  const bpm = Math.round(
-    startBpm + (endBpm - startBpm) * progress,
+  const bpm = Math.max(
+    MIN_BPM,
+    Math.min(
+      MAX_BPM,
+      Math.round(
+        (startBpm + (endBpm - startBpm) * progress)
+        * getDifficultyProfile().tempoMultiplier,
+      ),
+    ),
   );
   const activeBpm = isLevel2 && matchState.beatTimes.length
     ? matchState.barBpms[Math.min(
@@ -1119,7 +1176,10 @@ function resetMatch() {
   matchState.opponent.health = MAX_HEALTH;
   matchState.opponent.score = 0;
   matchState.elapsed = 0;
-  matchState.bpm = currentLevel === 2 ? LEVEL2_START_BPM : LEVEL1_START_BPM;
+  matchState.bpm = Math.round(
+    (currentLevel === 2 ? LEVEL2_START_BPM : LEVEL1_START_BPM)
+    * getDifficultyProfile().tempoMultiplier,
+  );
   matchState.beatPosition = 0;
   matchState.levelStage = 1;
   matchState.performance.attempts = 0;
@@ -1238,9 +1298,10 @@ function returnToMenu() {
 
 function getTimingWindows() {
   const beatLength = 60 / matchState.bpm;
+  const timingMultiplier = getDifficultyProfile().timingMultiplier;
   return {
-    perfect: Math.min(0.09, beatLength * 0.18),
-    good: Math.min(0.18, beatLength * 0.36),
+    perfect: Math.min(0.09 * timingMultiplier, beatLength * 0.18 * timingMultiplier),
+    good: Math.min(0.18 * timingMultiplier, beatLength * 0.36 * timingMultiplier),
   };
 }
 
@@ -1412,7 +1473,9 @@ function registerPlayerHit(lane, label) {
     }
   }
   const reward = successful ? PLAYER_REWARDS[grade] : null;
-  const points = reward ? reward.points : 0;
+  const points = reward
+    ? Math.round(reward.points * getDifficultyProfile().scoreMultiplier)
+    : 0;
   const damage = reward ? reward.damage : 0;
 
   if (successful && nearestBeat) {
@@ -1594,12 +1657,13 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
 
   const activeOpponentAttacks = [];
   for (const attack of matchState.pendingAttacks) {
+    const attackDuration = 0.28 / getDifficultyProfile().tempoMultiplier;
     const position = updateProjectilePosition(
       attack,
       opponentHitbox,
       playerHitbox,
       -1,
-      0.28,
+      attackDuration,
     );
     const hit = circleIntersectsRect(position.x, position.y, attack.type === "CHARGED" ? 8 : 6, playerHitbox);
 
@@ -1622,7 +1686,7 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
       }
       matchState.missedBeatIndices.delete(attack.beatIndex);
       attack.resolved = true;
-    } else if (position.age >= 0.28) {
+    } else if (position.age >= attackDuration) {
       setCollisionFeedback("WHIFF", position.x, position.y, colors.muted);
       attack.resolved = true;
     } else {
@@ -2210,10 +2274,10 @@ function drawGameBanner(beatInfo) {
   context.textAlign = "center";
   context.textBaseline = "middle";
   context.fillStyle = colors.cyan;
-  context.font = "700 10px system-ui, sans-serif";
-  context.letterSpacing = "3px";
+  context.font = `${width < 520 ? 8 : 10}px system-ui, sans-serif`;
+  context.letterSpacing = width < 520 ? "1px" : "2px";
   context.fillText(
-    `LEVEL ${currentLevel}  ·  STAGE ${matchState.levelStage}/4  ·  ${minutes}:${seconds}  ·  ${beatInfo.bpm} BPM`,
+    `LEVEL ${currentLevel}  ·  ${getDifficultyProfile().label}  ·  STAGE ${matchState.levelStage}/4  ·  ${minutes}:${seconds}  ·  ${beatInfo.bpm} BPM`,
     centerX,
     titleY - 38,
   );
@@ -2351,7 +2415,9 @@ function drawLevelCompleteOverlay(time) {
   context.font = "700 9px system-ui, sans-serif";
   context.letterSpacing = "3px";
   context.fillText(
-    currentLevel === 2 ? "LEVEL 2  ·  RHYTHM MASTERED" : "LEVEL 1  ·  STAGE 4 COMPLETE",
+    currentLevel === 2
+      ? `LEVEL 2  ·  ${DIFFICULTY_PROFILES[result.difficulty].label}  ·  RHYTHM MASTERED`
+      : `LEVEL 1  ·  ${DIFFICULTY_PROFILES[result.difficulty].label}  ·  STAGE 4 COMPLETE`,
     centerX,
     panelY + 32,
   );
@@ -2483,7 +2549,11 @@ function drawGameOverlay(time) {
         && matchState.player.score >= matchState.opponent.score)
       ? "PLAYER WINS"
       : "OPPONENT WINS";
-    context.fillText(winner, centerX, panelY + 78);
+    context.fillText(
+      `${winner}  ·  ${getDifficultyProfile().label}`,
+      centerX,
+      panelY + 78,
+    );
     context.font = "10px system-ui, sans-serif";
     context.fillText(
       `PLAYER ${matchState.player.score}  ·  OPPONENT ${matchState.opponent.score}`,
@@ -2505,7 +2575,7 @@ function drawGameOverlay(time) {
     context.font = "700 9px system-ui, sans-serif";
     context.letterSpacing = "1px";
     context.fillText(
-      `LEVEL ${currentLevel}  ·  STAGE ${matchState.levelStage}/4  ·  ${matchState.bpm} BPM`,
+      `LEVEL ${currentLevel}  ·  ${getDifficultyProfile().label}  ·  STAGE ${matchState.levelStage}/4  ·  ${matchState.bpm} BPM`,
       centerX,
       panelY + 78,
     );
@@ -2785,8 +2855,12 @@ function drawLevelSelection() {
   const centerY = height * (height < 600 ? 0.43 : 0.42);
   const cardWidth = compact ? 142 : 180;
   const gap = compact ? 12 : 18;
-  const leftX = width / 2 - cardWidth - gap / 2;
-  const rightX = width / 2 + cardWidth + gap / 2;
+  const cardOffset = Math.min(
+    cardWidth + gap / 2,
+    width / 2 - cardWidth / 2 - gap / 2,
+  );
+  const leftX = width / 2 - cardOffset;
+  const rightX = width / 2 + cardOffset;
 
   drawButton(
     "LEVEL 1  ·  READY",
@@ -2826,7 +2900,49 @@ function drawLevelSelection() {
     width / 2,
     centerY + 36,
   );
+  context.fillStyle = colors.white;
+  context.font = "700 8px system-ui, sans-serif";
+  context.fillText("DIFFICULTY", width / 2, centerY + 55);
   context.letterSpacing = "0px";
+  context.restore();
+
+  const difficulties = [
+    { id: "easy", label: "EASY" },
+    { id: "medium", label: "MEDIUM" },
+    { id: "hard", label: "HARD" },
+  ];
+  const difficultyButtonWidth = compact ? 80 : 112;
+  const difficultyGap = compact ? 5 : 10;
+  const difficultySpacing = difficultyButtonWidth + difficultyGap;
+  difficulties.forEach((difficulty, index) => {
+    drawButton(
+      difficulty.label,
+      width / 2 + (index - 1) * difficultySpacing,
+      centerY + 78,
+      difficultyButtonWidth,
+      28,
+      () => {
+        selectedDifficulty = difficulty.id;
+      },
+      selectedDifficulty !== difficulty.id,
+    );
+  });
+
+  const difficultyDescriptions = {
+    easy: "LOWER TEMPO  ·  FEWER ATTACKS  ·  WIDER TIMING  ·  0.8x SCORE",
+    medium: "STANDARD TEMPO  ·  STANDARD ATTACKS  ·  1x SCORE",
+    hard: "HIGHER TEMPO  ·  MORE ATTACKS  ·  TIGHTER TIMING  ·  1.5x SCORE",
+  };
+  context.save();
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.muted;
+  context.font = "700 7px system-ui, sans-serif";
+  context.fillText(
+    difficultyDescriptions[selectedDifficulty],
+    width / 2,
+    centerY + 102,
+  );
   context.restore();
 }
 
@@ -2926,10 +3042,14 @@ function drawArena(time, delta) {
 
   if (gameState === GAME_STATES.READY) {
     drawLevelSelection();
+    const tutorialButtonY = Math.min(
+      height - 24,
+      Math.max(height * 0.68, height * (height < 600 ? 0.43 : 0.42) + 134),
+    );
     drawButton(
       "LEVEL 1 TUTORIAL",
       width / 2,
-      height * 0.68,
+      tutorialButtonY,
       Math.min(210, width * 0.62),
       38,
       startTutorial,
