@@ -137,6 +137,8 @@ let audioAvailable = Boolean(AudioContextConstructor);
 let audioContext = null;
 let masterGain = null;
 let gameplayGain = null;
+let interfaceGain = null;
+let audioCompressor = null;
 let audioMuted = false;
 let audioVolume = 0.45;
 let audioPaused = false;
@@ -233,10 +235,20 @@ function ensureAudioContext() {
       audioContext = new AudioContextConstructor();
       masterGain = audioContext.createGain();
       masterGain.gain.value = audioMuted ? 0 : audioVolume;
-      masterGain.connect(audioContext.destination);
+      audioCompressor = audioContext.createDynamicsCompressor();
+      audioCompressor.threshold.value = -18;
+      audioCompressor.knee.value = 12;
+      audioCompressor.ratio.value = 4;
+      audioCompressor.attack.value = 0.003;
+      audioCompressor.release.value = 0.16;
+      masterGain.connect(audioCompressor);
+      audioCompressor.connect(audioContext.destination);
       gameplayGain = audioContext.createGain();
       gameplayGain.gain.value = audioPaused ? 0 : 1;
       gameplayGain.connect(masterGain);
+      interfaceGain = audioContext.createGain();
+      interfaceGain.gain.value = 1;
+      interfaceGain.connect(masterGain);
     } catch (error) {
       audioAvailable = false;
       console.error("Unable to initialize sound effects.", error);
@@ -297,11 +309,12 @@ function adjustAudioVolume(amount) {
   updateAudioGain();
 }
 
-function playTone(frequency, duration, waveform, peak, endFrequency, delay) {
+function playTone(frequency, duration, waveform, peak, endFrequency, delay, output = "gameplay") {
   if (audioMuted || !ensureAudioContext()) {
     return;
   }
 
+  const outputGain = output === "interface" ? interfaceGain : gameplayGain;
   const startTime = audioContext.currentTime + (delay || 0);
   const oscillator = audioContext.createOscillator();
   const envelope = audioContext.createGain();
@@ -314,7 +327,11 @@ function playTone(frequency, duration, waveform, peak, endFrequency, delay) {
   envelope.gain.exponentialRampToValueAtTime(peak, startTime + 0.008);
   envelope.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
   oscillator.connect(envelope);
-  envelope.connect(gameplayGain);
+  envelope.connect(outputGain);
+  oscillator.onended = () => {
+    oscillator.disconnect();
+    envelope.disconnect();
+  };
   oscillator.start(startTime);
   oscillator.stop(startTime + duration + 0.02);
 }
@@ -337,6 +354,21 @@ function playCounterSound(grade) {
 
 function playMissSound() {
   playTone(210, 0.15, "sawtooth", 0.09, 115);
+}
+
+function playComboSound(combo) {
+  const pitch = Math.min(1.4, 1 + Math.floor(combo / 5) * 0.08);
+  playTone(920 * pitch, 0.09, "sine", 0.09);
+  playTone(1380 * pitch, 0.12, "triangle", 0.065, 0, 0.055);
+}
+
+function playButtonSound() {
+  playTone(520, 0.045, "sine", 0.045, 760, 0, "interface");
+}
+
+function playGameOverSound() {
+  playTone(390, 0.22, "triangle", 0.09, 260, 0, "interface");
+  playTone(260, 0.3, "sine", 0.065, 150, 0.12, "interface");
 }
 
 function setGameState(nextState, transitionLabel) {
@@ -1171,6 +1203,9 @@ function finalizeLevel() {
   if (victory) {
     saveLevelProgress();
   }
+  if (!victory) {
+    playGameOverSound();
+  }
   setGameState(victory ? GAME_STATES.LEVEL_COMPLETE : GAME_STATES.GAME_OVER);
 }
 
@@ -1493,6 +1528,9 @@ function registerPlayerHit(lane, label) {
       matchState.performance.bestCombo,
       matchState.performance.combo,
     );
+    if (matchState.performance.combo % 5 === 0) {
+      playComboSound(matchState.performance.combo);
+    }
   } else {
     playMissSound();
     matchState.performance.combo = 0;
@@ -1711,8 +1749,10 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
       } else {
         applyDamage(matchState.player, attack.damage);
         matchState.opponent.score += 75;
-        if (!matchState.missedBeatIndices.has(attack.beatIndex)) {
+        const alreadyCountedAsMiss = matchState.missedBeatIndices.has(attack.beatIndex);
+        if (!alreadyCountedAsMiss) {
           matchState.performance.missed += 1;
+          playMissSound();
         }
         matchState.performance.combo = 0;
         setCollisionFeedback("PLAYER HIT", position.x, position.y, colors.pink);
@@ -2203,7 +2243,10 @@ function drawButton(label, centerX, centerY, buttonWidth, buttonHeight, action, 
     top,
     right: left + buttonWidth,
     bottom: top + buttonHeight,
-    action,
+    action: () => {
+      playButtonSound();
+      action();
+    },
   });
 }
 
