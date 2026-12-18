@@ -76,11 +76,15 @@ const matchState = {
     attempts: 0,
     successful: 0,
     perfect: 0,
+    combo: 0,
+    bestCombo: 0,
+    missed: 0,
   },
   attackPatterns: new Map(),
   pendingAttacks: [],
   playerProjectiles: [],
   defendedBeats: new Map(),
+  missedBeatIndices: new Set(),
   lastInput: null,
   lastPlayerStrike: null,
   lastDefense: null,
@@ -664,8 +668,11 @@ function drawFighter(x, footY, size, color, accent, facing, time, isOpponent, be
   context.restore();
 }
 
-function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight, beatPulse) {
-  const panelHeight = 64;
+function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight, beatPulse, showScoreboard = false) {
+  const scoreboardColumns = panelWidth >= 270 ? 4 : 2;
+  const panelHeight = showScoreboard
+    ? scoreboardColumns === 4 ? 96 : 118
+    : 64;
   const pad = 10;
   const healthColor = fighter.health <= 30 ? colors.pink : fighter.color;
   const healthWidth = panelWidth - 68;
@@ -748,7 +755,59 @@ function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight, beatPul
   context.fillStyle = colors.white;
   context.font = "700 8px system-ui, sans-serif";
   context.fillText(`${Math.round(currentHealth)}%`, x + panelWidth - pad, barY + 3);
+
+  if (showScoreboard) {
+    drawPlayerScoreboard(x, y, panelWidth, scoreboardColumns);
+  }
   context.restore();
+}
+
+function drawPlayerScoreboard(x, y, panelWidth, columns) {
+  const scoredInputs = matchState.performance.successful + matchState.performance.missed;
+  const accuracy = scoredInputs
+    ? Math.round(matchState.performance.successful / scoredInputs * 100)
+    : 0;
+  const metrics = [
+    { label: "COMBO / BEST", value: `${matchState.performance.combo} / ${matchState.performance.bestCombo}`, color: colors.cyan },
+    { label: "ACCURACY", value: `${accuracy}%`, color: colors.violet },
+    { label: "PERFECT", value: String(matchState.performance.perfect), color: colors.cyan },
+    { label: "MISSED NOTES", value: String(matchState.performance.missed), color: colors.pink },
+  ];
+  const gap = 4;
+  const gridX = x + 8;
+  const gridY = y + 62;
+  const cellWidth = (panelWidth - 16 - gap * (columns - 1)) / columns;
+  const cellHeight = 22;
+
+  context.strokeStyle = "rgba(148, 165, 197, 0.18)";
+  context.beginPath();
+  context.moveTo(x + 8, gridY - 5);
+  context.lineTo(x + panelWidth - 8, gridY - 5);
+  context.stroke();
+
+  metrics.forEach((metric, index) => {
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    const cellX = gridX + column * (cellWidth + gap);
+    const cellY = gridY + row * (cellHeight + gap);
+
+    context.fillStyle = "rgba(255, 255, 255, 0.035)";
+    context.strokeStyle = `${metric.color}4d`;
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(cellX, cellY, cellWidth, cellHeight, 4);
+    context.fill();
+    context.stroke();
+
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = colors.muted;
+    context.font = "700 5.5px system-ui, sans-serif";
+    context.fillText(metric.label, cellX + cellWidth / 2, cellY + 6);
+    context.fillStyle = metric.color;
+    context.font = "800 9px ui-monospace, SFMono-Regular, Consolas, monospace";
+    context.fillText(metric.value, cellX + cellWidth / 2, cellY + 16);
+  });
 }
 
 function drawHud(time, beatPulse) {
@@ -766,6 +825,7 @@ function drawHud(time, beatPulse) {
     time,
     false,
     beatPulse,
+    [GAME_STATES.PLAYING, GAME_STATES.PAUSED, GAME_STATES.GAME_OVER, GAME_STATES.LEVEL_COMPLETE].includes(gameState),
   );
   drawHudPanel(
     rightX,
@@ -1065,11 +1125,15 @@ function resetMatch() {
   matchState.performance.attempts = 0;
   matchState.performance.successful = 0;
   matchState.performance.perfect = 0;
+  matchState.performance.combo = 0;
+  matchState.performance.bestCombo = 0;
+  matchState.performance.missed = 0;
   matchState.levelResult = null;
   matchState.attackPatterns.clear();
   matchState.pendingAttacks = [];
   matchState.playerProjectiles = [];
   matchState.defendedBeats.clear();
+  matchState.missedBeatIndices.clear();
   matchState.lastInput = null;
   matchState.lastPlayerStrike = null;
   matchState.lastDefense = null;
@@ -1330,8 +1394,22 @@ function registerPlayerHit(lane, label) {
   const successful = grade !== "MISS" && !alreadyDefended;
   if (successful) {
     playCounterSound(grade);
+    matchState.performance.combo += 1;
+    matchState.performance.bestCombo = Math.max(
+      matchState.performance.bestCombo,
+      matchState.performance.combo,
+    );
   } else {
     playMissSound();
+    matchState.performance.combo = 0;
+    matchState.performance.missed += 1;
+    if (
+      nearestBeat
+      && timingOffset <= windows.good
+      && !alreadyDefended
+    ) {
+      matchState.missedBeatIndices.add(nearestBeat.beatIndex);
+    }
   }
   const reward = successful ? PLAYER_REWARDS[grade] : null;
   const points = reward ? reward.points : 0;
@@ -1536,8 +1614,13 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
       } else {
         applyDamage(matchState.player, attack.damage);
         matchState.opponent.score += 75;
+        if (!matchState.missedBeatIndices.has(attack.beatIndex)) {
+          matchState.performance.missed += 1;
+        }
+        matchState.performance.combo = 0;
         setCollisionFeedback("PLAYER HIT", position.x, position.y, colors.pink);
       }
+      matchState.missedBeatIndices.delete(attack.beatIndex);
       attack.resolved = true;
     } else if (position.age >= 0.28) {
       setCollisionFeedback("WHIFF", position.x, position.y, colors.muted);
