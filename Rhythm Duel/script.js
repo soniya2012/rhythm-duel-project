@@ -104,6 +104,12 @@ let height = 0;
 let pixelRatio = 1;
 let previousTime = 0;
 let gameState = GAME_STATES.READY;
+const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+let audioAvailable = Boolean(AudioContextConstructor);
+let audioContext = null;
+let masterGain = null;
+let audioMuted = false;
+let audioVolume = 0.45;
 let stateTransition = {
   from: GAME_STATES.READY,
   to: GAME_STATES.READY,
@@ -170,6 +176,107 @@ const tutorialSteps = [
     type: "duel",
   },
 ];
+
+function ensureAudioContext() {
+  if (!audioAvailable) {
+    return false;
+  }
+
+  if (!audioContext) {
+    try {
+      audioContext = new AudioContextConstructor();
+      masterGain = audioContext.createGain();
+      masterGain.gain.value = audioMuted ? 0 : audioVolume;
+      masterGain.connect(audioContext.destination);
+    } catch (error) {
+      audioAvailable = false;
+      console.error("Unable to initialize sound effects.", error);
+      return false;
+    }
+  }
+
+  if (audioContext.state === "suspended") {
+    const resumeRequest = audioContext.resume();
+    if (resumeRequest && typeof resumeRequest.catch === "function") {
+      resumeRequest.catch((error) => {
+        console.error("Unable to resume sound effects.", error);
+      });
+    }
+  }
+  return true;
+}
+
+function updateAudioGain() {
+  if (!masterGain || !audioContext) {
+    return;
+  }
+  masterGain.gain.setTargetAtTime(
+    audioMuted ? 0 : audioVolume,
+    audioContext.currentTime,
+    0.02,
+  );
+}
+
+function toggleAudioMute() {
+  if (!audioAvailable) {
+    return;
+  }
+  audioMuted = !audioMuted;
+  if (!audioMuted) {
+    ensureAudioContext();
+  }
+  updateAudioGain();
+}
+
+function adjustAudioVolume(amount) {
+  audioVolume = Math.max(0, Math.min(1, Math.round((audioVolume + amount) * 100) / 100));
+  if (audioAvailable && !audioMuted) {
+    ensureAudioContext();
+  }
+  updateAudioGain();
+}
+
+function playTone(frequency, duration, waveform, peak, endFrequency, delay) {
+  if (audioMuted || !ensureAudioContext()) {
+    return;
+  }
+
+  const startTime = audioContext.currentTime + (delay || 0);
+  const oscillator = audioContext.createOscillator();
+  const envelope = audioContext.createGain();
+  oscillator.type = waveform;
+  oscillator.frequency.setValueAtTime(frequency, startTime);
+  if (endFrequency) {
+    oscillator.frequency.exponentialRampToValueAtTime(endFrequency, startTime + duration);
+  }
+  envelope.gain.setValueAtTime(0.0001, startTime);
+  envelope.gain.exponentialRampToValueAtTime(peak, startTime + 0.008);
+  envelope.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+  oscillator.connect(envelope);
+  envelope.connect(masterGain);
+  oscillator.start(startTime);
+  oscillator.stop(startTime + duration + 0.02);
+}
+
+function playBeatSound(downbeat, offbeat) {
+  if (offbeat) {
+    playTone(1040, 0.045, "sine", 0.075);
+  } else {
+    playTone(downbeat ? 880 : 660, 0.065, "triangle", downbeat ? 0.12 : 0.085);
+  }
+}
+
+function playCounterSound(grade) {
+  const perfect = grade === "PERFECT";
+  playTone(perfect ? 790 : 610, 0.11, "triangle", perfect ? 0.15 : 0.11);
+  if (perfect) {
+    playTone(1180, 0.09, "sine", 0.07, 0, 0.065);
+  }
+}
+
+function playMissSound() {
+  playTone(210, 0.15, "sawtooth", 0.09, 115);
+}
 
 function setGameState(nextState, transitionLabel) {
   if (gameState === nextState) {
@@ -951,6 +1058,8 @@ function resetMatch() {
 }
 
 function startTutorial() {
+  ensureAudioContext();
+  playBeatSound(true, false);
   tutorialState.step = 0;
   tutorialState.elapsed = 0;
   tutorialState.hits = 0;
@@ -1009,8 +1118,12 @@ function startGame() {
 }
 
 function restartCurrentLevel(transitionLabel) {
+  ensureAudioContext();
   resetMatch();
   previousTime = 0;
+  if (currentLevel === 1) {
+    playBeatSound(true, false);
+  }
   setGameState(GAME_STATES.PLAYING, transitionLabel || "RESTARTING LEVEL");
 }
 
@@ -1046,7 +1159,12 @@ function applyDamage(fighter, amount) {
 
 function advanceGame(deltaSeconds) {
   if (gameState === GAME_STATES.TUTORIAL && !tutorialState.completed) {
+    const previousTutorialBeat = Math.floor(tutorialState.elapsed * 80 / 60);
     tutorialState.elapsed += deltaSeconds;
+    const currentTutorialBeat = Math.floor(tutorialState.elapsed * 80 / 60);
+    for (let beat = previousTutorialBeat + 1; beat <= currentTutorialBeat; beat += 1) {
+      playBeatSound(beat % 4 === 0, false);
+    }
   }
   if (gameState !== GAME_STATES.PLAYING) {
     return;
@@ -1064,9 +1182,9 @@ function advanceGame(deltaSeconds) {
     let nextBar = Math.max(1, Math.ceil((previousBeat + 1) / 8));
     let crossedThrough = getCurrentTick(matchState.elapsed);
     while (nextBar <= Math.floor(crossedThrough / 8)) {
-    prepareLevel2Bar(nextBar);
-    nextBar += 1;
-    crossedThrough = getCurrentTick(matchState.elapsed);
+      prepareLevel2Bar(nextBar);
+      nextBar += 1;
+      crossedThrough = getCurrentTick(matchState.elapsed);
     }
   }
   const progress = getLevelProgress();
@@ -1078,6 +1196,16 @@ function advanceGame(deltaSeconds) {
   for (let beatIndex = previousBeat + 1; beatIndex <= currentBeat; beatIndex += 1) {
     const { barIndex, stepInBar } = getPatternStep(beatIndex);
     const pattern = getAttackPattern(barIndex);
+
+    if (currentLevel === 2) {
+      if (stepInBar % 2 === 0) {
+        playBeatSound(stepInBar === 0, false);
+      } else if (pattern.steps.includes(stepInBar)) {
+        playBeatSound(false, true);
+      }
+    } else {
+      playBeatSound(stepInBar === 0, false);
+    }
 
     if (pattern.steps.includes(stepInBar)) {
       const attackTime = getTickTime(beatIndex);
@@ -1173,6 +1301,11 @@ function registerPlayerHit(lane, label) {
     && (matchState.defendedBeats.has(nearestBeat.beatIndex) || pendingAttack?.defended),
   );
   const successful = grade !== "MISS" && !alreadyDefended;
+  if (successful) {
+    playCounterSound(grade);
+  } else {
+    playMissSound();
+  }
   const reward = successful ? PLAYER_REWARDS[grade] : null;
   const points = reward ? reward.points : 0;
   const damage = reward ? reward.damage : 0;
@@ -2331,12 +2464,24 @@ function drawHeader() {
   context.fillStyle = colors.cyan;
   context.fillText(" / DUEL", padding + (compact ? 62 : 75), 34);
 
-  if (!compact) {
-    context.textAlign = "right";
-    context.fillStyle = "rgba(86, 246, 255, 0.9)";
-    context.font = "600 10px system-ui, sans-serif";
-    context.fillText("●  ARENA ONLINE", width - padding, 34);
-  }
+  const controlsRight = width - padding;
+  const controlsLeft = controlsRight - 132;
+  const audioLabel = !audioAvailable
+    ? "SFX N/A"
+    : audioMuted
+      ? "SFX OFF"
+      : `SFX ${Math.round(audioVolume * 100)}%`;
+  drawButton("-", controlsLeft + 12, 34, 24, 24, () => adjustAudioVolume(-0.1), true);
+  drawButton(
+    audioLabel,
+    controlsLeft + 66,
+    34,
+    74,
+    24,
+    toggleAudioMute,
+    audioMuted || !audioAvailable,
+  );
+  drawButton("+", controlsLeft + 120, 34, 24, 24, () => adjustAudioVolume(0.1), true);
 
   context.strokeStyle = "rgba(148, 165, 197, 0.16)";
   context.beginPath();
@@ -2713,7 +2858,15 @@ function handleKeyDown(event) {
   }
 
   const key = event.key.toLowerCase();
-  if (key === "h") {
+  if (key === "v") {
+    toggleAudioMute();
+  } else if (key === "-" || key === "_" || key === "[") {
+    event.preventDefault();
+    adjustAudioVolume(-0.1);
+  } else if (key === "=" || key === "+" || key === "]") {
+    event.preventDefault();
+    adjustAudioVolume(0.1);
+  } else if (key === "h") {
     showHitboxes = !showHitboxes;
   } else if (gameState === GAME_STATES.READY && key === "enter") {
     startGame();
