@@ -108,8 +108,10 @@ const AudioContextConstructor = window.AudioContext || window.webkitAudioContext
 let audioAvailable = Boolean(AudioContextConstructor);
 let audioContext = null;
 let masterGain = null;
+let gameplayGain = null;
 let audioMuted = false;
 let audioVolume = 0.45;
+let audioPaused = false;
 let stateTransition = {
   from: GAME_STATES.READY,
   to: GAME_STATES.READY,
@@ -188,6 +190,9 @@ function ensureAudioContext() {
       masterGain = audioContext.createGain();
       masterGain.gain.value = audioMuted ? 0 : audioVolume;
       masterGain.connect(audioContext.destination);
+      gameplayGain = audioContext.createGain();
+      gameplayGain.gain.value = audioPaused ? 0 : 1;
+      gameplayGain.connect(masterGain);
     } catch (error) {
       audioAvailable = false;
       console.error("Unable to initialize sound effects.", error);
@@ -214,6 +219,18 @@ function updateAudioGain() {
     audioMuted ? 0 : audioVolume,
     audioContext.currentTime,
     0.02,
+  );
+}
+
+function updateAudioPause() {
+  if (!gameplayGain || !audioContext) {
+    return;
+  }
+  gameplayGain.gain.cancelScheduledValues(audioContext.currentTime);
+  gameplayGain.gain.setTargetAtTime(
+    audioPaused ? 0 : 1,
+    audioContext.currentTime,
+    0.008,
   );
 }
 
@@ -253,7 +270,7 @@ function playTone(frequency, duration, waveform, peak, endFrequency, delay) {
   envelope.gain.exponentialRampToValueAtTime(peak, startTime + 0.008);
   envelope.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
   oscillator.connect(envelope);
-  envelope.connect(masterGain);
+  envelope.connect(gameplayGain);
   oscillator.start(startTime);
   oscillator.stop(startTime + duration + 0.02);
 }
@@ -289,6 +306,16 @@ function setGameState(nextState, transitionLabel) {
     label: transitionLabel || null,
   };
   gameState = nextState;
+  audioPaused = [
+    GAME_STATES.READY,
+    GAME_STATES.PAUSED,
+    GAME_STATES.GAME_OVER,
+    GAME_STATES.LEVEL_COMPLETE,
+  ].includes(nextState);
+  updateAudioPause();
+  if (nextState === GAME_STATES.PLAYING || nextState === GAME_STATES.TUTORIAL) {
+    ensureAudioContext();
+  }
 }
 
 function getStateTransitionProgress(time) {
@@ -408,7 +435,7 @@ function drawGrid(time) {
   context.fillRect(0, horizon - 24, width, 62);
 }
 
-function drawParticles(delta) {
+function drawParticles(delta, time) {
   for (const particle of particles) {
     particle.y -= particle.speed * delta;
     if (particle.y < -0.02) {
@@ -418,7 +445,7 @@ function drawParticles(delta) {
 
     const x = particle.x * width;
     const y = particle.y * height;
-    const alpha = 0.35 + (Math.sin(particle.phase + performance.now() * 0.0015) + 1) * 0.3;
+    const alpha = 0.35 + (Math.sin(particle.phase + time * 0.0015) + 1) * 0.3;
 
     context.beginPath();
     context.fillStyle = particle.color;
@@ -2402,7 +2429,7 @@ function drawGameOverlay(time) {
     context.letterSpacing = "0px";
     context.fillStyle = colors.muted;
     context.font = "11px system-ui, sans-serif";
-    context.fillText("Your rhythm is frozen. Take a breath.", centerX, panelY + 101);
+    context.fillText("Rhythm, timer, and sound are frozen.", centerX, panelY + 101);
     context.font = "700 8px system-ui, sans-serif";
     context.fillText("P / ESC / ENTER RESUME  ·  R RESTART", centerX, panelY + 122);
     drawButton("RESUME", centerX, panelY + 155, Math.min(220, panelWidth - 40), 36, () => {
@@ -2726,7 +2753,7 @@ function drawArena(time, delta) {
   const beatInfo = getBeatInfo(time);
   const attackCue = getNextAttackCue();
   drawBackground(sceneTime);
-  drawParticles(gameState === GAME_STATES.PAUSED ? 0 : delta);
+  drawParticles(gameState === GAME_STATES.PAUSED ? 0 : delta, sceneTime);
   drawHeader();
   if (gameState === GAME_STATES.READY) {
     drawWelcome(time);
