@@ -787,13 +787,9 @@ function drawHudPanel(x, y, panelWidth, name, fighter, time, alignRight, beatPul
 }
 
 function drawPlayerScoreboard(x, y, panelWidth, columns) {
-  const scoredInputs = matchState.performance.successful + matchState.performance.missed;
-  const accuracy = scoredInputs
-    ? Math.round(matchState.performance.successful / scoredInputs * 100)
-    : 0;
   const metrics = [
     { label: "COMBO / BEST", value: `${matchState.performance.combo} / ${matchState.performance.bestCombo}`, color: colors.cyan },
-    { label: "ACCURACY", value: `${accuracy}%`, color: colors.violet },
+    { label: "ACCURACY", value: `${getTrackedAccuracy()}%`, color: colors.violet },
     { label: "PERFECT", value: String(matchState.performance.perfect), color: colors.cyan },
     { label: "MISSED NOTES", value: String(matchState.performance.missed), color: colors.pink },
   ];
@@ -1053,6 +1049,13 @@ function getPlayerPerformanceRate() {
     return 0.5;
   }
   return matchState.performance.successful / matchState.performance.attempts;
+}
+
+function getTrackedAccuracy() {
+  const countedNotes = matchState.performance.successful + matchState.performance.missed;
+  return countedNotes
+    ? Math.round(matchState.performance.successful / countedNotes * 100)
+    : 0;
 }
 
 function saveLevelProgress() {
@@ -2496,6 +2499,8 @@ function drawLevelCompleteOverlay(time) {
 
 function drawGameOverlay(time) {
   const isPaused = gameState === GAME_STATES.PAUSED;
+  const isGameOver = gameState === GAME_STATES.GAME_OVER;
+  const compact = width < 520;
   const transitionProgress = isPaused ? getStateTransitionProgress(time) : 1;
   const panelScale = isPaused ? 0.96 + transitionProgress * 0.04 : 1;
 
@@ -2505,8 +2510,12 @@ function drawGameOverlay(time) {
   context.fillRect(0, 0, width, height);
   context.restore();
 
-  const panelWidth = Math.min(350, width * 0.88);
-  const panelHeight = 246;
+  const panelWidth = isGameOver
+    ? Math.min(440, width * 0.9)
+    : Math.min(350, width * 0.88);
+  const panelHeight = isGameOver
+    ? Math.min(compact ? 340 : 360, height - 24)
+    : 246;
   const panelX = (width - panelWidth) / 2;
   const panelY = (height - panelHeight) / 2;
 
@@ -2517,10 +2526,10 @@ function drawGameOverlay(time) {
     context.scale(panelScale, panelScale);
     context.translate(-width / 2, -height / 2);
   }
-  context.shadowColor = gameState === GAME_STATES.GAME_OVER ? colors.pink : colors.violet;
+  context.shadowColor = isGameOver ? colors.pink : colors.violet;
   context.shadowBlur = 28;
   context.fillStyle = "rgba(12, 16, 36, 0.97)";
-  context.strokeStyle = gameState === GAME_STATES.GAME_OVER ? `${colors.pink}a8` : `${colors.violet}a8`;
+  context.strokeStyle = isGameOver ? `${colors.pink}a8` : `${colors.violet}a8`;
   context.lineWidth = 1.5;
   context.beginPath();
   context.roundRect(panelX, panelY, panelWidth, panelHeight, 14);
@@ -2531,45 +2540,86 @@ function drawGameOverlay(time) {
   const centerX = width / 2;
   context.textAlign = "center";
   context.textBaseline = "middle";
-  context.fillStyle = gameState === GAME_STATES.GAME_OVER ? colors.pink : colors.violet;
+  context.fillStyle = isGameOver ? colors.pink : colors.violet;
   context.font = "900 27px system-ui, sans-serif";
   context.letterSpacing = "3px";
   context.fillText(
-    gameState === GAME_STATES.GAME_OVER ? "GAME OVER" : "PAUSED",
+    isGameOver ? "GAME OVER" : "PAUSED",
     centerX,
     panelY + 42,
   );
   context.letterSpacing = "0px";
 
-  context.fillStyle = colors.muted;
-  context.font = "12px system-ui, sans-serif";
-  if (gameState === GAME_STATES.GAME_OVER) {
-    const winner = matchState.player.health > matchState.opponent.health
-      || (matchState.player.health === matchState.opponent.health
-        && matchState.player.score >= matchState.opponent.score)
-      ? "PLAYER WINS"
-      : "OPPONENT WINS";
+  if (isGameOver) {
+    const result = matchState.levelResult;
+    const winner = result.victory ? "PLAYER WINS" : "OPPONENT WINS";
+    context.fillStyle = colors.pink;
+    context.font = "800 11px system-ui, sans-serif";
     context.fillText(
-      `${winner}  ·  ${getDifficultyProfile().label}`,
+      `${winner}  ·  LEVEL ${currentLevel}  ·  ${getDifficultyProfile().label}`,
       centerX,
       panelY + 78,
     );
+    const stats = [
+      { label: "FINAL SCORE", value: String(result.score), color: colors.cyan },
+      { label: "ACCURACY", value: `${getTrackedAccuracy()}%`, color: colors.violet },
+      { label: "BEST COMBO", value: `x${matchState.performance.bestCombo}`, color: colors.pink },
+    ];
+    const statGap = 8;
+    const statX = panelX + 12;
+    const statY = panelY + 111;
+    const statWidth = (panelWidth - 24 - statGap * 2) / stats.length;
+    const statHeight = 72;
+    stats.forEach((stat, index) => {
+      const x = statX + index * (statWidth + statGap);
+      context.fillStyle = "rgba(255, 255, 255, 0.045)";
+      context.strokeStyle = `${stat.color}75`;
+      context.lineWidth = 1;
+      context.beginPath();
+      context.roundRect(x, statY, statWidth, statHeight, 8);
+      context.fill();
+      context.stroke();
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillStyle = colors.muted;
+      context.font = "700 7px system-ui, sans-serif";
+      context.fillText(stat.label, x + statWidth / 2, statY + 21);
+      context.fillStyle = stat.color;
+      context.shadowColor = stat.color;
+      context.shadowBlur = 9;
+      const valueFontSize = Math.min(18, statWidth / Math.max(stat.value.length * 0.62, 1));
+      context.font = `900 ${valueFontSize}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+      context.fillText(stat.value, x + statWidth / 2, statY + 47);
+      context.shadowBlur = 0;
+    });
+
+    context.fillStyle = colors.muted;
     context.font = "10px system-ui, sans-serif";
     context.fillText(
       `PLAYER ${matchState.player.score}  ·  OPPONENT ${matchState.opponent.score}`,
       centerX,
-      panelY + 101,
+      panelY + 204,
     );
+    const buttonWidth = Math.min(176, (panelWidth - 44) / 2);
+    const buttonOffset = buttonWidth / 2 + 6;
     drawButton(
-      `RESTART LEVEL ${currentLevel}`,
-      centerX,
-      panelY + 151,
-      Math.min(220, panelWidth - 40),
-      38,
+      "RETRY",
+      centerX - buttonOffset,
+      panelY + panelHeight - 39,
+      buttonWidth,
+      40,
       startCurrentLevel,
       false,
     );
-    drawButton("MAIN MENU", centerX, panelY + 201, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
+    drawButton(
+      "MAIN MENU",
+      centerX + buttonOffset,
+      panelY + panelHeight - 39,
+      buttonWidth,
+      40,
+      returnToMenu,
+      true,
+    );
   } else {
     context.fillStyle = colors.cyan;
     context.font = "700 9px system-ui, sans-serif";
