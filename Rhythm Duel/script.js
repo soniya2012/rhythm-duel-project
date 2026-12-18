@@ -108,6 +108,7 @@ let stateTransition = {
   from: GAME_STATES.READY,
   to: GAME_STATES.READY,
   startedAt: 0,
+  label: null,
 };
 let uiButtons = [];
 let pointerPosition = { x: -1, y: -1 };
@@ -170,7 +171,7 @@ const tutorialSteps = [
   },
 ];
 
-function setGameState(nextState) {
+function setGameState(nextState, transitionLabel) {
   if (gameState === nextState) {
     return;
   }
@@ -178,6 +179,7 @@ function setGameState(nextState) {
     from: gameState,
     to: nextState,
     startedAt: performance.now(),
+    label: transitionLabel || null,
   };
   gameState = nextState;
 }
@@ -189,7 +191,17 @@ function getStateTransitionProgress(time) {
 }
 
 function drawStateTransition(time) {
-  if (stateTransition.from !== GAME_STATES.PAUSED || stateTransition.to !== GAME_STATES.PLAYING) {
+  const returningToMenu = stateTransition.to === GAME_STATES.READY
+    && [
+      GAME_STATES.PAUSED,
+      GAME_STATES.GAME_OVER,
+      GAME_STATES.LEVEL_COMPLETE,
+    ].includes(stateTransition.from);
+  const enteringGameplay = stateTransition.to === GAME_STATES.PLAYING
+    && stateTransition.from !== GAME_STATES.PLAYING;
+  const finishingLevel = stateTransition.from === GAME_STATES.PLAYING
+    && [GAME_STATES.GAME_OVER, GAME_STATES.LEVEL_COMPLETE].includes(stateTransition.to);
+  if (!returningToMenu && !enteringGameplay && !finishingLevel) {
     return;
   }
 
@@ -202,15 +214,22 @@ function drawStateTransition(time) {
   context.globalAlpha = (1 - progress) * 0.72;
   context.fillStyle = "rgba(5, 7, 18, 0.9)";
   context.fillRect(0, 0, width, height);
-  context.globalAlpha = 1 - progress;
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.fillStyle = colors.cyan;
-  context.shadowColor = colors.cyan;
-  context.shadowBlur = 18;
-  context.font = "800 10px system-ui, sans-serif";
-  context.letterSpacing = "3px";
-  context.fillText("RESUMING", width / 2, height / 2);
+  if (progress < 0.7) {
+    const label = stateTransition.label || (returningToMenu
+      ? "MAIN MENU"
+      : finishingLevel
+        ? stateTransition.to === GAME_STATES.LEVEL_COMPLETE ? "LEVEL COMPLETE" : "ROUND OVER"
+        : stateTransition.from === GAME_STATES.PAUSED ? "RESUMING" : "STARTING LEVEL");
+    context.globalAlpha = (1 - progress) * 0.9;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = colors.cyan;
+    context.shadowColor = colors.cyan;
+    context.shadowBlur = 18;
+    context.font = "800 10px system-ui, sans-serif";
+    context.letterSpacing = "3px";
+    context.fillText(label, width / 2, height / 2);
+  }
   context.restore();
 }
 
@@ -986,27 +1005,31 @@ function registerTutorialHit(lane, label) {
 }
 
 function startGame() {
-  currentLevel = 1;
+  startLevel(1);
+}
+
+function restartCurrentLevel(transitionLabel) {
   resetMatch();
-  setGameState(GAME_STATES.PLAYING);
+  previousTime = 0;
+  setGameState(GAME_STATES.PLAYING, transitionLabel || "RESTARTING LEVEL");
 }
 
 function startLevel(level) {
-  if (level === 2 && !levelProgress.level2Unlocked) {
+  if ((level !== 1 && level !== 2) || (level === 2 && !levelProgress.level2Unlocked)) {
     return;
   }
   currentLevel = level;
-  resetMatch();
-  setGameState(GAME_STATES.PLAYING);
+  restartCurrentLevel("STARTING LEVEL");
 }
 
 function startCurrentLevel() {
-  startLevel(currentLevel);
+  restartCurrentLevel();
 }
 
 function returnToMenu() {
   resetMatch();
-  setGameState(GAME_STATES.READY);
+  previousTime = 0;
+  setGameState(GAME_STATES.READY, "MAIN MENU");
 }
 
 function getTimingWindows() {
@@ -2224,7 +2247,15 @@ function drawGameOverlay(time) {
       centerX,
       panelY + 101,
     );
-    drawButton("PLAY AGAIN", centerX, panelY + 151, Math.min(220, panelWidth - 40), 38, startGame, false);
+    drawButton(
+      `RESTART LEVEL ${currentLevel}`,
+      centerX,
+      panelY + 151,
+      Math.min(220, panelWidth - 40),
+      38,
+      startCurrentLevel,
+      false,
+    );
     drawButton("MAIN MENU", centerX, panelY + 201, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
   } else {
     context.fillStyle = colors.cyan;
@@ -2240,11 +2271,28 @@ function drawGameOverlay(time) {
     context.font = "11px system-ui, sans-serif";
     context.fillText("Your rhythm is frozen. Take a breath.", centerX, panelY + 101);
     context.font = "700 8px system-ui, sans-serif";
-    context.fillText("P  /  ESC  /  ENTER TO RESUME", centerX, panelY + 122);
-    drawButton("RESUME", centerX, panelY + 158, Math.min(220, panelWidth - 40), 38, () => {
+    context.fillText("P / ESC / ENTER RESUME  ·  R RESTART", centerX, panelY + 122);
+    drawButton("RESUME", centerX, panelY + 155, Math.min(220, panelWidth - 40), 36, () => {
       setGameState(GAME_STATES.PLAYING);
     }, false);
-    drawButton("MAIN MENU", centerX, panelY + 207, Math.min(220, panelWidth - 40), 34, returnToMenu, true);
+    drawButton(
+      `RESTART LEVEL ${currentLevel}`,
+      centerX,
+      panelY + 195,
+      Math.min(220, panelWidth - 40),
+      28,
+      () => restartCurrentLevel(),
+      true,
+    );
+    drawButton(
+      "MAIN MENU",
+      centerX,
+      panelY + 225,
+      Math.min(220, panelWidth - 40),
+      28,
+      returnToMenu,
+      true,
+    );
   }
 
   context.restore();
@@ -2255,9 +2303,9 @@ function drawGameFooter() {
     [GAME_STATES.READY]: "SELECT A LEVEL  ·  ENTER STARTS LEVEL 1",
     [GAME_STATES.TUTORIAL]: "FOLLOW THE TARGETS  ·  ESC TO EXIT",
     [GAME_STATES.PLAYING]: "A S W D / ARROWS  ·  SPACE  ·  P PAUSE",
-    [GAME_STATES.PAUSED]: "P / ESC / ENTER TO RESUME",
-    [GAME_STATES.GAME_OVER]: "ENTER TO PLAY AGAIN  ·  M FOR MENU",
-    [GAME_STATES.LEVEL_COMPLETE]: "ENTER TO REPLAY LEVEL  ·  M FOR MENU",
+    [GAME_STATES.PAUSED]: "P / ESC / ENTER RESUME  ·  R RESTART",
+    [GAME_STATES.GAME_OVER]: "ENTER / R RESTART LEVEL  ·  M MENU",
+    [GAME_STATES.LEVEL_COMPLETE]: "ENTER / R REPLAY LEVEL  ·  M MENU",
   };
   context.textAlign = "center";
   context.textBaseline = "middle";
@@ -2697,6 +2745,11 @@ function handleKeyDown(event) {
   ) {
     event.preventDefault();
     setGameState(GAME_STATES.PAUSED);
+  } else if (
+    gameState === GAME_STATES.PAUSED
+    && key === "r"
+  ) {
+    restartCurrentLevel();
   } else if (
     gameState === GAME_STATES.PAUSED
     && (key === "p" || key === "escape" || key === "enter")
