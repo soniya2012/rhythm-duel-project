@@ -112,6 +112,7 @@ const matchState = {
   lastPlayerStrike: null,
   lastDefense: null,
   lastCollision: null,
+  comboCelebration: null,
   levelResult: null,
 };
 
@@ -126,6 +127,7 @@ const particles = Array.from({ length: 72 }, () => ({
   phase: Math.random() * Math.PI * 2,
   color: Math.random() > 0.5 ? colors.cyan : colors.violet,
 }));
+const impactParticles = [];
 
 let width = 0;
 let height = 0;
@@ -145,6 +147,8 @@ let audioPaused = false;
 let stateTransition = {
   from: GAME_STATES.READY,
   to: GAME_STATES.READY,
+  fromLevel: 1,
+  toLevel: 1,
   startedAt: 0,
   label: null,
 };
@@ -378,6 +382,8 @@ function setGameState(nextState, transitionLabel) {
   stateTransition = {
     from: gameState,
     to: nextState,
+    fromLevel: stateTransition.toLevel,
+    toLevel: currentLevel,
     startedAt: performance.now(),
     label: transitionLabel || null,
   };
@@ -444,30 +450,79 @@ function drawStateTransition(time) {
 }
 
 function drawBackground(time) {
+  const palette = getBackgroundPalette(time);
   const background = context.createLinearGradient(0, 0, width, height);
-  background.addColorStop(0, "#10152c");
-  background.addColorStop(0.52, "#0b1021");
-  background.addColorStop(1, "#080a15");
+  background.addColorStop(0, palette.top);
+  background.addColorStop(0.52, palette.middle);
+  background.addColorStop(1, palette.bottom);
   context.fillStyle = background;
   context.fillRect(0, 0, width, height);
 
+  const drift = time * 0.00022;
+  const glowX = width * (0.5 + Math.sin(drift) * 0.16);
+  const glowY = height * (0.48 + Math.cos(drift * 0.72) * 0.08);
   const glow = context.createRadialGradient(
-    width / 2,
-    height * 0.52,
+    glowX,
+    glowY,
     0,
-    width / 2,
-    height * 0.52,
+    glowX,
+    glowY,
     Math.max(width, height) * 0.65,
   );
-  glow.addColorStop(0, "rgba(55, 46, 112, 0.24)");
+  glow.addColorStop(0, rgbaColor(palette.glow, 0.24));
   glow.addColorStop(1, "rgba(8, 10, 21, 0)");
   context.fillStyle = glow;
   context.fillRect(0, 0, width, height);
 
-  drawGrid(time);
+  drawGrid(time, palette.accent);
 }
 
-function drawGrid(time) {
+function getBackgroundPalette(time) {
+  const paletteForState = (state, level) => {
+    if (state === GAME_STATES.PLAYING) {
+      return level === 2
+        ? { top: [35, 16, 48], middle: [18, 12, 34], bottom: [8, 9, 22], glow: [148, 48, 132], accent: [255, 85, 217] }
+        : { top: [13, 27, 47], middle: [10, 17, 35], bottom: [7, 9, 21], glow: [28, 91, 126], accent: [86, 246, 255] };
+    }
+    if (state === GAME_STATES.TUTORIAL) {
+      return { top: [9, 28, 43], middle: [9, 17, 34], bottom: [7, 10, 22], glow: [25, 117, 139], accent: [86, 246, 255] };
+    }
+    if (state === GAME_STATES.PAUSED) {
+      return { top: [25, 22, 46], middle: [15, 13, 31], bottom: [8, 9, 21], glow: [91, 61, 133], accent: [176, 108, 255] };
+    }
+    if (state === GAME_STATES.GAME_OVER) {
+      return { top: [45, 16, 41], middle: [23, 12, 31], bottom: [9, 8, 20], glow: [144, 35, 85], accent: [255, 85, 217] };
+    }
+    if (state === GAME_STATES.LEVEL_COMPLETE) {
+      return { top: [11, 39, 49], middle: [9, 22, 36], bottom: [7, 10, 21], glow: [27, 126, 128], accent: [86, 246, 255] };
+    }
+    return { top: [16, 21, 44], middle: [11, 16, 33], bottom: [8, 10, 21], glow: [55, 46, 112], accent: [86, 246, 255] };
+  };
+  const from = paletteForState(stateTransition.from, stateTransition.fromLevel);
+  const to = paletteForState(stateTransition.to, stateTransition.toLevel);
+  const progress = Math.max(0, Math.min(1, (time - stateTransition.startedAt) / 700));
+  const eased = progress * progress * (3 - 2 * progress);
+  const mix = (start, end) => start.map((value, index) => (
+    Math.round(value + (end[index] - value) * eased)
+  ));
+  return {
+    top: rgbColor(mix(from.top, to.top)),
+    middle: rgbColor(mix(from.middle, to.middle)),
+    bottom: rgbColor(mix(from.bottom, to.bottom)),
+    glow: mix(from.glow, to.glow),
+    accent: mix(from.accent, to.accent),
+  };
+}
+
+function rgbColor(color) {
+  return `rgb(${color[0]}, ${color[1]}, ${color[2]})`;
+}
+
+function rgbaColor(color, alpha) {
+  return `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${alpha})`;
+}
+
+function drawGrid(time, accent) {
   const horizon = height * 0.47;
   const centerX = width / 2;
   const gridBottom = height * 1.08;
@@ -481,9 +536,7 @@ function drawGrid(time) {
 
   for (let line = -10; line <= 10; line += 1) {
     const bottomX = centerX + (line * width) / 10;
-    context.strokeStyle = line === 0
-      ? "rgba(86, 246, 255, 0.2)"
-      : "rgba(86, 246, 255, 0.105)";
+    context.strokeStyle = rgbaColor(accent, line === 0 ? 0.2 : 0.105);
     context.beginPath();
     context.moveTo(centerX, horizon);
     context.lineTo(bottomX, gridBottom);
@@ -494,7 +547,7 @@ function drawGrid(time) {
     const progress = ((row / 18 + drift) % 1);
     const y = horizon + Math.pow(progress, 2) * (gridBottom - horizon);
     const alpha = 0.04 + progress * 0.16;
-    context.strokeStyle = `rgba(86, 246, 255, ${alpha})`;
+    context.strokeStyle = rgbaColor(accent, alpha);
     context.beginPath();
     context.moveTo(0, y);
     context.lineTo(width, y);
@@ -504,9 +557,9 @@ function drawGrid(time) {
   context.restore();
 
   const horizonGlow = context.createLinearGradient(0, horizon - 24, 0, horizon + 38);
-  horizonGlow.addColorStop(0, "rgba(176, 108, 255, 0)");
-  horizonGlow.addColorStop(0.5, "rgba(176, 108, 255, 0.16)");
-  horizonGlow.addColorStop(1, "rgba(176, 108, 255, 0)");
+  horizonGlow.addColorStop(0, rgbaColor(accent, 0));
+  horizonGlow.addColorStop(0.5, rgbaColor(accent, 0.16));
+  horizonGlow.addColorStop(1, rgbaColor(accent, 0));
   context.fillStyle = horizonGlow;
   context.fillRect(0, horizon - 24, width, 62);
 }
@@ -1266,6 +1319,8 @@ function resetMatch() {
   matchState.lastPlayerStrike = null;
   matchState.lastDefense = null;
   matchState.lastCollision = null;
+  matchState.comboCelebration = null;
+  impactParticles.length = 0;
   matchState.beatTimes = [];
   matchState.barBpms = [];
   if (currentLevel === 2) {
@@ -1523,6 +1578,12 @@ function registerPlayerHit(lane, label) {
   const successful = grade !== "MISS" && !alreadyDefended;
   if (successful) {
     playCounterSound(grade);
+    spawnImpactParticles(
+      width * 0.25,
+      height * 0.54,
+      grade === "PERFECT" ? colors.cyan : "#8dffdc",
+      grade === "PERFECT" ? 14 : 9,
+    );
     matchState.performance.combo += 1;
     matchState.performance.bestCombo = Math.max(
       matchState.performance.bestCombo,
@@ -1530,9 +1591,15 @@ function registerPlayerHit(lane, label) {
     );
     if (matchState.performance.combo % 5 === 0) {
       playComboSound(matchState.performance.combo);
+      matchState.comboCelebration = {
+        combo: matchState.performance.combo,
+        time: matchState.elapsed,
+      };
+      spawnImpactParticles(width * 0.25, height * 0.52, colors.cyan, 30);
     }
   } else {
     playMissSound();
+    spawnImpactParticles(width * 0.25, height * 0.54, colors.pink, 8);
     matchState.performance.combo = 0;
     matchState.performance.missed += 1;
     if (
@@ -1691,6 +1758,88 @@ function setCollisionFeedback(label, x, y, color) {
   };
 }
 
+function spawnImpactParticles(x, y, color, count) {
+  for (let index = 0; index < count; index += 1) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1.2 + Math.random() * 3.2;
+    impactParticles.push({
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      size: 1.5 + Math.random() * 3,
+      life: 22 + Math.random() * 20,
+      maxLife: 42,
+      color,
+    });
+  }
+  if (impactParticles.length > 180) {
+    impactParticles.splice(0, impactParticles.length - 180);
+  }
+}
+
+function drawImpactParticles(delta) {
+  for (let index = impactParticles.length - 1; index >= 0; index -= 1) {
+    const particle = impactParticles[index];
+    particle.x += particle.vx * delta;
+    particle.y += particle.vy * delta;
+    particle.vx *= Math.pow(0.96, delta);
+    particle.vy *= Math.pow(0.96, delta);
+    particle.life -= delta;
+    if (particle.life <= 0) {
+      impactParticles.splice(index, 1);
+      continue;
+    }
+
+    const fade = particle.life / particle.maxLife;
+    context.save();
+    context.globalAlpha = fade;
+    context.fillStyle = particle.color;
+    context.shadowColor = particle.color;
+    context.shadowBlur = 8 * fade;
+    context.beginPath();
+    context.arc(particle.x, particle.y, particle.size * (0.55 + fade * 0.45), 0, Math.PI * 2);
+    context.fill();
+    context.restore();
+  }
+}
+
+function drawComboCelebration() {
+  const celebration = matchState.comboCelebration;
+  if (!celebration) {
+    return;
+  }
+
+  const age = matchState.elapsed - celebration.time;
+  const duration = 1.2;
+  if (age < 0 || age > duration) {
+    return;
+  }
+
+  const progress = age / duration;
+  const x = width * 0.25;
+  const y = height * 0.52 - progress * 24;
+  const color = celebration.combo >= 15 ? colors.pink : colors.cyan;
+  context.save();
+  context.globalAlpha = 1 - progress;
+  context.strokeStyle = color;
+  context.shadowColor = color;
+  context.shadowBlur = 16;
+  context.lineWidth = 2.5;
+  for (let ring = 0; ring < 2; ring += 1) {
+    const radius = 22 + progress * 68 + ring * 14;
+    context.beginPath();
+    context.arc(x, y + progress * 24, radius, 0, Math.PI * 2);
+    context.stroke();
+  }
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = colors.white;
+  context.font = `900 ${Math.max(14, 24 - progress * 7)}px system-ui, sans-serif`;
+  context.fillText(`${celebration.combo} HIT COMBO!`, x, y - 28);
+  context.restore();
+}
+
 function processBattleCollisions(playerHitbox, opponentHitbox) {
   if (gameState !== GAME_STATES.PLAYING) {
     return;
@@ -1710,6 +1859,12 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
     if (hit) {
       applyDamage(matchState.opponent, projectile.damage);
       matchState.player.score += projectile.points;
+      spawnImpactParticles(
+        position.x,
+        position.y,
+        projectile.grade === "PERFECT" ? colors.cyan : "#8dffdc",
+        projectile.grade === "PERFECT" ? 18 : 12,
+      );
       setCollisionFeedback(
         projectile.grade === "PERFECT" ? "PERFECT HIT" : "COUNTER HIT",
         position.x,
@@ -1740,6 +1895,7 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
 
     if (hit) {
       if (attack.defended) {
+        spawnImpactParticles(position.x, position.y, colors.cyan, 14);
         matchState.lastDefense = {
           time: matchState.elapsed,
           grade: attack.defenseGrade || "GOOD",
@@ -1749,6 +1905,7 @@ function processBattleCollisions(playerHitbox, opponentHitbox) {
       } else {
         applyDamage(matchState.player, attack.damage);
         matchState.opponent.score += 75;
+        spawnImpactParticles(position.x, position.y, colors.pink, 18);
         const alreadyCountedAsMiss = matchState.missedBeatIndices.has(attack.beatIndex);
         if (!alreadyCountedAsMiss) {
           matchState.performance.missed += 1;
@@ -2128,6 +2285,8 @@ function drawRhythmLanes() {
   const lastInput = matchState.lastInput;
   const inputAge = lastInput ? matchState.elapsed - lastInput.time : Infinity;
   const attackCue = currentLevel === 2 ? getNextAttackCue() : null;
+  const beatPhase = matchState.beatPosition % 1;
+  const beatGlow = Math.pow(1 - beatPhase, 3);
 
   laneLabels.forEach((label, lane) => {
     const x = startX + lane * (tileWidth + gap);
@@ -2146,11 +2305,14 @@ function drawRhythmLanes() {
 
     context.save();
     context.shadowColor = target ? "#ffb36b" : laneColors[lane];
-    context.shadowBlur = Math.max(fade * 18, target ? 10 : 0);
+    context.shadowBlur = Math.max(
+      fade * 18,
+      target ? 14 + beatGlow * 18 : active ? 5 : 0,
+    );
     context.fillStyle = active
       ? `rgba(20, 52, 75, ${0.72 + fade * 0.2})`
       : target
-        ? "rgba(80, 43, 20, 0.9)"
+        ? `rgba(80, 43, 20, ${0.72 + beatGlow * 0.22})`
       : "rgba(10, 15, 32, 0.78)";
     context.strokeStyle = active ? laneColors[lane] : target ? "#ffb36b" : "rgba(148, 165, 197, 0.3)";
     context.lineWidth = active || target ? 1.5 : 1;
@@ -3079,9 +3241,12 @@ function drawLevelSelection() {
 function drawArena(time, delta) {
   uiButtons = [];
   const sceneTime = gameState === GAME_STATES.PAUSED ? stateTransition.startedAt : time;
+  const backgroundTime = gameState === GAME_STATES.PAUSED
+    ? Math.min(time, stateTransition.startedAt + 700)
+    : sceneTime;
   const beatInfo = getBeatInfo(time);
   const attackCue = getNextAttackCue();
-  drawBackground(sceneTime);
+  drawBackground(backgroundTime);
   drawParticles(gameState === GAME_STATES.PAUSED ? 0 : delta, sceneTime);
   drawHeader();
   if (gameState === GAME_STATES.READY) {
@@ -3167,6 +3332,8 @@ function drawArena(time, delta) {
   drawHitboxDebug(playerHitbox, colors.cyan, "PLAYER HITBOX");
   drawHitboxDebug(opponentHitbox, colors.pink, "OPPONENT HITBOX");
   drawCollisionFeedback();
+  drawImpactParticles(gameState === GAME_STATES.PAUSED ? 0 : delta);
+  drawComboCelebration();
   drawRhythmLanes();
   drawGameFooter();
 
