@@ -168,6 +168,22 @@ try {
     level2Complete: false,
   };
 }
+
+let highScore = 0;
+try {
+  const savedHighScore = localStorage.getItem("rhythm-duel-high-score");
+  if (savedHighScore !== null) {
+    const parsedHighScore = Number(savedHighScore);
+    if (Number.isSafeInteger(parsedHighScore) && parsedHighScore >= 0) {
+      highScore = parsedHighScore;
+    } else {
+      console.warn("Ignoring invalid Rhythm Duel high score in local storage.");
+    }
+  }
+} catch (error) {
+  console.error("Unable to load the Rhythm Duel high score.", error);
+}
+
 const tutorialState = {
   step: 0,
   elapsed: 0,
@@ -1066,6 +1082,19 @@ function saveLevelProgress() {
   }
 }
 
+function updateHighScore(score) {
+  if (score <= highScore) {
+    return;
+  }
+
+  highScore = score;
+  try {
+    localStorage.setItem("rhythm-duel-high-score", String(highScore));
+  } catch (error) {
+    console.error("Unable to save the Rhythm Duel high score.", error);
+  }
+}
+
 function finalizeLevel() {
   if (
     gameState !== GAME_STATES.PLAYING
@@ -1132,6 +1161,7 @@ function finalizeLevel() {
     opponentHealth: Math.round(matchState.opponent.health),
     completedAt: performance.now(),
   };
+  updateHighScore(matchState.levelResult.score);
   if (victory && currentLevel === 1) {
     levelProgress.level1Complete = true;
     levelProgress.level2Unlocked = true;
@@ -2950,9 +2980,16 @@ function drawLevelSelection() {
     width / 2,
     centerY + 36,
   );
+  context.textAlign = "center";
   context.fillStyle = colors.white;
   context.font = "700 8px system-ui, sans-serif";
-  context.fillText("DIFFICULTY", width / 2, centerY + 55);
+  context.fillText("DIFFICULTY", width * 0.25, centerY + 55);
+  context.fillStyle = colors.cyan;
+  context.fillText(
+    `HIGH SCORE  ${highScore.toLocaleString()}`,
+    width * 0.75,
+    centerY + 55,
+  );
   context.letterSpacing = "0px";
   context.restore();
 
